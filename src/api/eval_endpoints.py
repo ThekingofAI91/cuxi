@@ -34,8 +34,13 @@ class EvalQueryRequest(BaseModel):
     # 检索模式，仅评测用：
     #   full        = 现行管线（向量 + BM25 → RRF → 两段式精排 + 图谱按需）
     #   vector_only = 基线：只用向量取 top-6，不做 BM25 / 融合 / 精排 / 图谱
-    # 用来回答「这套管线比朴素 RAG 强多少」，README 评测一节记着这是缺口。
+    #   no_graph    = 关掉图谱，其余与 full 完全一致（也作用于 agent 档的工具检索）
+    #   agent       = 走线上真实链路（模型自决检索）
+    # 用来回答「这套管线比朴素 RAG 强多少」「图谱到底赚不赚分」，README 评测一节记着这是缺口。
     retrieval_mode: str = "full"
+    # 多轮评测：此前已完成的对话轮次，按时间正序，[{"query": "...", "answer": "..."}, ...]。
+    # 单轮题不传（默认 None），此时行为与加这个字段之前完全一致——166 题基线不受影响。
+    history: Optional[list[dict]] = None
 
 
 @router.post("/persona/eval_query")
@@ -55,6 +60,17 @@ async def persona_eval_endpoint(request: EvalQueryRequest):
     from dataclasses import replace as _dc_replace
     set_scene_config(_dc_replace(persona_chat_config, chroma_collection=character.chroma_collection))
 
+    # 多轮评测：把 [{query, answer}] 摊成 runtime 认的 [(q, a)] 元组列表。
+    # answer 可能为空（上一轮生成失败），仍保留该轮——只带问不答，比丢掉整轮更接近线上。
+    eval_history: list[tuple[str, str]] = []
+    for h in (request.history or []):
+        q = (h.get("query") or "").strip()
+        if q:
+            eval_history.append((q, (h.get("answer") or "").strip()))
+
+    # no_graph 对 agent / 非 agent 两档都要生效，否则测出来的是「另一个配置」
+    no_graph = request.retrieval_mode == "no_graph"
+
     try:
         # ---- 模式 agent：走线上真实链路（模型经 Tool Calling 自决检索 + 多轮）----
         # 为什么需要这一档：full / vector_only 是「代码强制检索 + analysis_agent 一次生成」，
@@ -73,7 +89,7 @@ async def persona_eval_endpoint(request: EvalQueryRequest):
             agent_state = {
                 "query": request.query,
                 "session_id": "eval",
-                "history": [],
+                "history": eval_history,
                 "zone": getattr(character, "zone", "education"),
                 "character_role_prompt": build_character_prompt(character, query=request.query),
                 "stream_callback": None,
@@ -86,7 +102,11 @@ async def persona_eval_endpoint(request: EvalQueryRequest):
                     scan_text=_compose_lorebook_scan_text(request.query, []),
                 ),
                 "enable_verification": getattr(character, "enable_verification", False),
-                # 刻意与线上不同：评测是单轮独立题，故不带会话历史与长期记忆
+                # agent 档也能关图谱：no_graph 走的是非 agent 分支（为了和 full 同口径对比），
+                # 这里留着是为了以后能测「线上链路关掉图谱」长什么样
+                "graph_enabled": False if no_graph else None,
+                # 单轮题 eval_history 为空 → 与线上「首轮无历史」一致；
+                # 多轮题带上前几轮 → 走线上同一套 build_history_aware_query + 历史注入
                 "user_memory": "",
                 "route_history": [],
                 "retrieved_docs": [],
@@ -132,16 +152,28 @@ async def persona_eval_endpoint(request: EvalQueryRequest):
             metadata={"hnsw:space": "cosine"},
         )
 
+        # ---- 历史感知检索 ----
+        # advanced_retrieval 只认一个 question 字符串，不知道历史——补指代是
+        # retrieve_documents 的职责，这里直接调它就把那一层绕过了。
+        # 后果很具体：多轮题里「它和因果律什么关系」这种问句，检索器拿不到「它」指谁，
+        # 只能靠字面去撞，向量和 BM25 都会捡回一堆噪声。
+        # 所以多轮时必须先补全再检索，与线上 chat_agent 走同一份 build_history_aware_query。
+        question = request.query
+        if eval_history and getattr(persona_chat_config, "history_aware_retrieval", False):
+            from framework.chat_agent import build_history_aware_query
+            question = await build_history_aware_query(request.query, eval_history[-2:])
+            print(f"[Eval Query] 历史感知检索：{len(eval_history)} 轮历史 → {len(question)} 字符检索式")
+
         # 执行高级检索（条数与主链路 retrieve_documents 保持一致：
         # RRF 前 3 直通 + 尾部 7 精排选 3 = 注入 6 条完整段落）
         # trace 只在评测端点启用：把每一路召回名次带出来，供离线脚本做
         # 「这个配置为什么没赚分」的归因；生产路径不传，采集分支全部跳过。
-        trace = RetrievalTrace(question=request.query, character=character_id)
+        trace = RetrievalTrace(question=question, character=character_id)
         # 基线模式：关掉 BM25、融合与精排，只用向量取前 6 条。
         # anchor_k 只在精排开启时有意义，这里一并归零，避免留下「直通 3 条」的痕迹。
         vector_only = request.retrieval_mode == "vector_only"
         retrieved_docs, contexts = await advanced_retrieval(
-            question=request.query,
+            question=question,
             collection=collection,
             top_k=6,
             use_bm25=not vector_only,
@@ -174,7 +206,7 @@ async def persona_eval_endpoint(request: EvalQueryRequest):
         # 整条端点挂掉、answer 变成 "ERROR: name 'graph_exists' is not defined"。
         from src.retrieval.knowledge_graph import graph_exists as _graph_exists
 
-        if settings.graph_rag_enabled and _graph_exists(collection.name) and not vector_only:
+        if settings.graph_rag_enabled and _graph_exists(collection.name) and not vector_only and not no_graph:
             try:
                 from src.retrieval.knowledge_graph import (
                     retrieve_graph_context,
@@ -231,7 +263,7 @@ async def persona_eval_endpoint(request: EvalQueryRequest):
             "code_result": "",
             "verification": "",
             "final_answer": "",
-            "history": [],
+            "history": eval_history,
             "route_history": [],
             "next_agent": None,
             "error": None,
@@ -252,6 +284,8 @@ async def persona_eval_endpoint(request: EvalQueryRequest):
             "answer": answer,
             "contexts": contexts,  # 返回全部上下文，确保 judge 能完整评估
             "analysis": analysis[:500],
+            # 多轮时实际用于检索的补全式查询（单轮为空），归因「是指代没补对还是召回没做好」
+            "retrieval_question": question if question != request.query else "",
             # 过程记录：判官看不到，只给离线归因脚本吃
             "retrieval_trace": trace.to_dict(),
         }

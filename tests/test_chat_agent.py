@@ -118,9 +118,10 @@ def _patch_llm(monkeypatch, llm):
 
 
 def _patch_retrieval(monkeypatch, docs=None, strong_capture=None, boom=False):
-    async def fake_retrieve(query, history=None, strong=True):
+    async def fake_retrieve(query, history=None, strong=True, graph=None):
         if strong_capture is not None:
             strong_capture["strong"] = strong
+            strong_capture["graph"] = graph
         if boom:
             raise RuntimeError("检索后端炸了")
         return list(docs or []), False, ""

@@ -98,6 +98,13 @@ class Settings(BaseSettings):
     vision_cache_dir: str = "./data/.vision_cache"
 
     # ---- 并发 / 性能 ----
+    # 重排总开关（2026-11-27）：False 时全链路不加载、不调用 Cross-Encoder，
+    # 检索退化为「向量 + BM25 的 RRF 融合排名」，注入条数不变（仍 6 条），
+    # 只是尾部不再精排（anchor_k 自动失效，因为 anchor 本来就只对精排有意义）。
+    # 用途：低内存机器部署演示站 —— bge-reranker-base 单独吃 1.1GB，关掉后
+    # 常驻内存从 ~1.8GB 降到 ~0.8GB，2G 机器才塞得下。
+    # 模型名与精排参数全部保留，升配后把 RERANK_ENABLED 改回 true 即恢复全管线。
+    rerank_enabled: bool = True
     # 重排序模型：默认 bge-reranker-base（278M，1.1GB）。
     # 实测（优化七十二，2026-08-30）：24 个真实查询 × 3 个教育区库的检索级 A/B，
     # base 与 v2-m3（2.27GB/560M）进入 prompt 的 top-15 文档集合 24/24 完全一致
@@ -311,6 +318,13 @@ class Settings(BaseSettings):
     # 从别的正当种子经 BFS 走到它们时，那些关系仍然是有用的知识。
     graph_min_seed_len: int = 2
     graph_max_edges: int = 30           # 子图返回的关系条数上限（控制上下文长度）
+    # 最终并入上下文的图谱证据条数上限（2026-11-27）。
+    # 与 graph_max_edges 的分工：max_edges 管 BFS 搜多宽，max_evidence 管注入多少条。
+    # 定 8 的依据：实测一次图谱调用固定打满 30 条，而多轮里模型一轮会调两次检索工具
+    # （adler 组第 2 轮 = 6×2 原文 + 30×2 图谱 = 72 条），原文被 60 条推断淹没。
+    # 图谱证据中位 28 字，占条目 80.4% 却只占字符 10.1%——条数多、信息密度低，
+    # 最该先卡的就是条数，不是字数。
+    graph_max_evidence: int = 8
     # 二跳边的支撑度门槛（2026-10-21）：支撑度 = 该边另一端在种子一跳邻域里有几个邻居。
     # 实测 79.7% 的二跳边支撑度只有 1——它们只是从某个跳板伸出去的孤边，会顺着一条偶然
     # 的邻接把整串无关关系拖进来（bad case：题「价值必须建立在社会意义之上」经

@@ -37,7 +37,8 @@ from src.core.evaluation import (
 )
 
 # 评测配置（环境变量控制，用于同一批题跑不同检索模式做配对比较）
-#   EVAL_RETRIEVAL_MODE = full | vector_only
+#   EVAL_RETRIEVAL_MODE = full | vector_only | no_graph | agent
+#       no_graph 与 full 完全同口径，只关掉知识图谱（2026-11-27 加，用于 A/B 图谱收益）
 #   EVAL_RESULT_FILE    = 结果文件名（相对 tests/），两组必须不同，否则续跑会跳过
 RETRIEVAL_MODE = os.environ.get("EVAL_RETRIEVAL_MODE", "full")
 RESULT_PATH = get_eval_result_path()

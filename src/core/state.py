@@ -49,6 +49,9 @@ class AgentState(TypedDict):
     # ---- 分区与检索策略 ----
     zone: Optional[str]                   # "education" | "entertainment"
     graph_used: Optional[bool]            # 本轮是否触发了知识图谱增强
+    # 强制开关图谱：None = 跟 settings.graph_rag_enabled 走（生产默认）；
+    # False = 强制关（评测 no_graph 档做 A/B 用）。工具检索会把它透传到 retrieve_documents。
+    graph_enabled: Optional[bool]
     # 检索过程轨迹（RetrievalTrace）：只有评测端点会传，生产请求为 None。
     # analysis_agent 用它记录注入时的截断情况，其余环节不读。
     retrieval_trace: Optional[Any]

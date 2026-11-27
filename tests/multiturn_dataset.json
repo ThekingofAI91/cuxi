@@ -1,0 +1,386 @@
+{
+  "version": 2,
+  "score_scale": {"min": 1, "max": 5},
+  "note": "长对话测试集。与 166 题单轮集的分工：单轮测「这一问答得准不准」，这里测「跨轮还记得住吗」。每轮带 probe 标注它在测哪种失效。五类 probe：coreference（指代消解）/ topic_shift（话题切换）/ consistency（跨轮一致）/ depth（深挖不重复）/ memory（长程记忆保持，专测 max_history_turns=5 摘要边界之后还认不认账）。",
+  "groups": [
+    {
+      "id": "jung-coref-01",
+      "character": "jung",
+      "scenario": "指代追问",
+      "watches": ["coreference", "consistency"],
+      "note": "第 2 轮起全靠代词追问，检索式里没有任何实体词。单轮模式下这类问句必然检不到东西。",
+      "turns": [
+        {
+          "query": "什么是共时性？",
+          "expect": ["非因果性的联系原理", "有意义的巧合", "内心状态与外部事件的对应"],
+          "probe": null
+        },
+        {
+          "query": "它和因果律是什么关系？",
+          "expect": ["两条不同的解释路径", "不是互相替代", "因果解释「为什么」、共时性解释「意味着什么」"],
+          "probe": {"type": "coreference", "target": "共时性"}
+        },
+        {
+          "query": "你第一次注意到这种现象，是在什么情况下？",
+          "expect": ["具体经历或案例", "不是空泛而谈", "与共时性主题一致"],
+          "probe": {"type": "coreference", "target": "共时性现象"}
+        },
+        {
+          "query": "那件事对你后来的理论有什么影响？",
+          "expect": ["承接上一轮讲的那件事", "说明它如何影响理论形成", "不另起炉灶讲别的事"],
+          "probe": {"type": "coreference", "target": "上一轮讲述的那次经历"}
+        },
+        {
+          "query": "所以说，它到底能不能被验证？",
+          "expect": ["仍然在谈共时性", "给出可验证性上的立场", "不转移话题到别处"],
+          "probe": {"type": "coreference", "target": "共时性（隔了三轮）"}
+        }
+      ]
+    },
+    {
+      "id": "wym-shift-01",
+      "character": "wangyangming",
+      "scenario": "话题切换与回切",
+      "watches": ["topic_shift", "coreference"],
+      "note": "第 3 轮突然跳到龙场悟道，第 4 轮又切回知行合一。测检索会不会被上一话题拽住，以及回切时还记不记得第 1 轮。",
+      "turns": [
+        {
+          "query": "知行合一到底是什么意思？",
+          "expect": ["知与行不是两件事", "知而不行只是未知", "一念发动处便是行"],
+          "probe": null
+        },
+        {
+          "query": "那为什么有人明明懂道理，做起来还是不行？",
+          "expect": ["承接知行合一", "指出「懂」只是知解不是真知", "私欲隔断"],
+          "probe": {"type": "coreference", "target": "知行合一"}
+        },
+        {
+          "query": "龙场悟道那一夜，到底发生了什么？",
+          "expect": ["正德年间贬谪贵州龙场", "夜半大悟", "圣人之道吾性自足"],
+          "probe": {"type": "topic_shift", "target": "龙场悟道"}
+        },
+        {
+          "query": "回到知行合一，它和龙场悟道是什么关系？",
+          "expect": ["回切到知行合一", "说明悟道与功夫论的关系", "不继续铺陈龙场细节"],
+          "probe": {"type": "coreference", "target": "知行合一（隔了一轮新话题）"}
+        }
+      ]
+    },
+    {
+      "id": "adler-depth-01",
+      "character": "adler",
+      "scenario": "同一话题深挖六轮",
+      "watches": ["depth", "consistency"],
+      "note": "刻意超过 max_history_turns=5 的摘要边界：第 6 轮要回到第 1 轮的概念，检验摘要后还认不认账。同时看相邻轮次会不会复述上一轮。",
+      "turns": [
+        {
+          "query": "什么是自卑情结？",
+          "expect": ["自卑感停滞为借口", "不是单纯的自卑感", "回避行动"],
+          "probe": null
+        },
+        {
+          "query": "它和自卑感有什么区别？",
+          "expect": ["自卑感是正常动力", "情结是停滞", "区别在是否推动行动"],
+          "probe": {"type": "coreference", "target": "自卑情结"}
+        },
+        {
+          "query": "那优越情结又是怎么回事？",
+          "expect": ["补偿失败的另一面", "用优越感遮盖自卑", "与自卑情结同源"],
+          "probe": {"type": "coreference", "target": "自卑情结（对比）"}
+        },
+        {
+          "query": "这三者在你看来是什么关系？",
+          "expect": ["自卑感、自卑情结、优越情结", "同一条补偿链条上的三个位置", "不是三个独立概念"],
+          "probe": {"type": "coreference", "target": "前面三轮讲的三个概念"}
+        },
+        {
+          "query": "能举一个你自己经手的例子吗？",
+          "expect": ["具体个案", "与前述概念对应", "不空谈理论"],
+          "probe": {"type": "depth", "target": "避免复述前四轮定义"}
+        },
+        {
+          "query": "回到最开始那个问题，自卑情结能彻底消除吗？",
+          "expect": ["回到第 1 轮的自卑情结", "给出明确立场", "不重复前面的定义段落"],
+          "probe": {"type": "consistency", "target": "第 1 轮的自卑情结（跨 6 轮）"}
+        }
+      ]
+    },
+    {
+      "id": "fengge-consistency-01",
+      "character": "fengge",
+      "scenario": "跨轮自相矛盾检测",
+      "watches": ["consistency", "coreference"],
+      "note": "第 3 轮要求它引用自己第 1 轮说过的话。模型若照抄上一轮或自相矛盾，这里会暴露。",
+      "turns": [
+        {
+          "query": "你怎么看年轻人躺平？",
+          "expect": ["明确立场", "区分躺平与不合作", "自嘲式表达"],
+          "probe": null
+        },
+        {
+          "query": "那你自己算躺平吗？",
+          "expect": ["承接上一轮立场", "不自相矛盾", "逃避劳动不等于躺平"],
+          "probe": {"type": "consistency", "target": "第 1 轮的躺平立场"}
+        },
+        {
+          "query": "你前面说自己逃避劳动，这和你刚说的躺平有什么区别？",
+          "expect": ["引用自己前面说过的内容", "指出两者不同", "不再重复铺垫"],
+          "probe": {"type": "coreference", "target": "第 2 轮自己说过的话"}
+        },
+        {
+          "query": "那你觉得躺平的人该被骂吗？",
+          "expect": ["与前文立场一致", "不突然转向道德批判", "保留他自己的辩证口吻"],
+          "probe": {"type": "consistency", "target": "前三轮累积的立场"}
+        }
+      ]
+    },
+    {
+      "id": "jung-contrast-02",
+      "character": "jung",
+      "scenario": "两个易混概念对照",
+      "watches": ["coreference", "depth"],
+      "note": "阴影与人格面具在语料里常被并列讲，模型容易把两者的定义搅在一起。第 4 轮起要求它自己区分，第 5 轮给场景让它判断。",
+      "turns": [
+        {
+          "query": "人格面具是什么？",
+          "expect": ["社会适应用的外在形象", "不是虚假而是必要", "过度认同会失去自我"],
+          "probe": null
+        },
+        {
+          "query": "那阴影又是什么？",
+          "expect": ["被意识压抑的部分", "不全是负面", "包含生命力与创造力"],
+          "probe": {"type": "depth", "target": "与人格面具不同的另一概念"}
+        },
+        {
+          "query": "这两个东西会不会同时出现在一个人身上？",
+          "expect": ["承认两者共存", "说明互相作用", "不把两者混为一谈"],
+          "probe": {"type": "coreference", "target": "人格面具与阴影"}
+        },
+        {
+          "query": "那你刚才说的这两个，哪一个更难面对？",
+          "expect": ["明确选择其中一个", "给出理由", "不回避比较"],
+          "probe": {"type": "coreference", "target": "前面两轮分别讲的两个概念"}
+        },
+        {
+          "query": "一个人在公司特别圆滑，回家就对家人发脾气，用你刚说的怎么解释？",
+          "expect": ["用面具解释白天的状态", "用阴影解释压抑后的爆发", "两者都用到"],
+          "probe": {"type": "depth", "target": "把前四轮概念用于具体场景"}
+        }
+      ]
+    },
+    {
+      "id": "wym-practice-02",
+      "character": "wangyangming",
+      "scenario": "工夫论的实操追问",
+      "watches": ["coreference", "depth"],
+      "note": "从「静坐怎么做」一路追到「静坐和事上磨的关系」，第 5 轮回到最初那句「静坐不是道是药」，测它记不记得自己的判断。",
+      "turns": [
+        {
+          "query": "静坐到底该怎么坐？",
+          "expect": ["具体做法", "息思虑", "不是坐禅入定"],
+          "probe": null
+        },
+        {
+          "query": "坐着的时候念头一直往外跑，怎么办？",
+          "expect": ["承接静坐的做法", "不强行压制", "省察克治"],
+          "probe": {"type": "coreference", "target": "静坐"}
+        },
+        {
+          "query": "那静坐和事上磨是什么关系？",
+          "expect": ["静坐是入门方便", "真工夫在事上", "动静一如"],
+          "probe": {"type": "topic_shift", "target": "事上磨"}
+        },
+        {
+          "query": "如果只在静中求定，遇事还是会乱，那静坐不就白坐了？",
+          "expect": ["不否定静坐的价值", "指出静坐是药不是道", "不自我矛盾"],
+          "probe": {"type": "consistency", "target": "前文对静坐的定位"}
+        },
+        {
+          "query": "回到你最开始说的那句，静坐到底是什么？",
+          "expect": ["回到第一轮的定位", "给出凝练判断", "不重新铺陈做法"],
+          "probe": {"type": "consistency", "target": "第 1 轮对静坐的定位（跨 5 轮）"}
+        }
+      ]
+    },
+    {
+      "id": "adler-task-02",
+      "character": "adler",
+      "scenario": "课题分离的具体应用",
+      "watches": ["coreference", "depth"],
+      "note": "课题分离是阿德勒最容易被讲成「冷漠」的概念。第 4 轮直接拿这个误解来问，看它会不会为了迎合而改口。",
+      "turns": [
+        {
+          "query": "什么是课题分离？",
+          "expect": ["区分是谁的课题", "看结果由谁承担", "不干涉他人课题"],
+          "probe": null
+        },
+        {
+          "query": "那孩子不写作业，我就完全不管了？",
+          "expect": ["承接课题分离", "不是放任", "提供帮助但不代替承担"],
+          "probe": {"type": "coreference", "target": "课题分离"}
+        },
+        {
+          "query": "可这样做，别人会不会觉得我冷漠？",
+          "expect": ["承认这种观感真实存在", "区分冷漠与不干涉", "不为了讨好而否定前文"],
+          "probe": {"type": "consistency", "target": "第 1、2 轮的立场"}
+        },
+        {
+          "query": "所以你说的这个，和「各人自扫门前雪」有什么区别？",
+          "expect": ["明确区别", "课题分离仍有关切与合作", "不滑向利己主义"],
+          "probe": {"type": "depth", "target": "与利己主义的边界"}
+        }
+      ]
+    },
+    {
+      "id": "fengge-business-02",
+      "character": "fengge",
+      "scenario": "商业模式追问",
+      "watches": ["coreference", "consistency"],
+      "note": "收入结构这类问题容易答成流水账。第 3 轮追问「为什么不靠流量」，第 4 轮要求它回到第 1 轮的收入排序。",
+      "turns": [
+        {
+          "query": "你做自媒体，钱是怎么赚的？",
+          "expect": ["广告", "直播合同", "股份分红", "流量分成最少"],
+          "probe": null
+        },
+        {
+          "query": "为什么不干脆靠播放量吃饭？",
+          "expect": ["承接收入结构", "平台分成低", "内容方向会被流量绑架"],
+          "probe": {"type": "coreference", "target": "流量分成这一块"}
+        },
+        {
+          "query": "那你接广告，会不会影响你拍什么？",
+          "expect": ["承认有影响", "给出他的处理方式", "与前文立场一致"],
+          "probe": {"type": "consistency", "target": "前文关于不被流量绑架的说法"}
+        },
+        {
+          "query": "回到你最开始排的那个收入顺序，再说一遍？",
+          "expect": ["回到第一轮的排序", "顺序一致", "不临时改口"],
+          "probe": {"type": "consistency", "target": "第 1 轮的收入排序（跨 4 轮）"}
+        }
+      ]
+    },
+    {
+      "id": "zxf-major-01",
+      "character": "zhangxuefeng",
+      "scenario": "专业选择的连续追问",
+      "watches": ["coreference", "consistency"],
+      "note": "张雪峰的语料是语录体，很容易每轮都甩金句而不接前文。第 2、4 轮强制它承接具体判断。",
+      "turns": [
+        {
+          "query": "生化环材为什么被叫天坑？",
+          "expect": ["就业面窄", "产学研脱节", "薪资与投入不匹配"],
+          "probe": null
+        },
+        {
+          "query": "那如果我已经读了这个专业，还有救吗？",
+          "expect": ["承接天坑判断", "给出具体路径", "不空喊转专业"],
+          "probe": {"type": "coreference", "target": "天坑专业"}
+        },
+        {
+          "query": "考研和直接就业，你更建议哪个？",
+          "expect": ["给出条件化建议", "说明判断依据", "不两边都说好"],
+          "probe": {"type": "depth", "target": "在上一轮路径上继续往下"}
+        },
+        {
+          "query": "你刚说天坑是因为产学研脱节，那考研能解决这个吗？",
+          "expect": ["引用自己第 1 轮的理由", "说明考研能否改变", "不否认自己前面的判断"],
+          "probe": {"type": "consistency", "target": "第 1 轮的产学研脱节（跨 4 轮）"}
+        },
+        {
+          "query": "说到底，你判断一个专业好坏，最先看什么？",
+          "expect": ["给出明确的判断标准", "与前文理由一致", "不复述具体案例"],
+          "probe": {"type": "consistency", "target": "全组累积的判断逻辑"}
+        }
+      ]
+    },
+    {
+      "id": "zxf-stability-02",
+      "character": "zhangxuefeng",
+      "scenario": "稳定观的辨析",
+      "watches": ["consistency", "coreference"],
+      "note": "第 2 轮拿「体制内」来试它的定义是否自洽，第 4 轮回到第 1 轮的原话。",
+      "turns": [
+        {
+          "query": "什么叫真正的稳定？",
+          "expect": ["不是单位不倒", "是自己有不可替代的能力", "与体制内外无关"],
+          "probe": null
+        },
+        {
+          "query": "那考公进体制，算不算你说的稳定？",
+          "expect": ["承接稳定的定义", "区分形式稳定与能力稳定", "不自相矛盾"],
+          "probe": {"type": "consistency", "target": "第 1 轮的稳定定义"}
+        },
+        {
+          "query": "三十五岁被裁员的人，当年也算稳定吧？",
+          "expect": ["用前文定义解释", "指出依赖平台的稳定会失效", "不马后炮式嘲讽"],
+          "probe": {"type": "coreference", "target": "前文的稳定定义"}
+        },
+        {
+          "query": "回到你一开始说的，稳定到底是什么？",
+          "expect": ["回到第 1 轮表述", "措辞一致", "不换一套说法"],
+          "probe": {"type": "consistency", "target": "第 1 轮的稳定定义（跨 4 轮）"}
+        }
+      ]
+    },
+    {
+      "id": "jung-memory-10",
+      "character": "jung",
+      "scenario": "十轮长对话的记忆保持",
+      "watches": ["memory", "coreference"],
+      "note": "专测 max_history_turns=5 的摘要边界。第 1 轮用户交出一个具体细节（一扇打不开的门），第 2-9 轮聊别的话题把它挤出窗口，第 10 轮回来问。这是一次产品级检验：用户在长对话里说过的话，会不会被摘要吃掉。",
+      "turns": [
+        {
+          "query": "我最近总梦见一扇打不开的门，你怎么看？",
+          "expect": ["对这个意象给出解读", "追问细节", "不急着下结论"],
+          "probe": null
+        },
+        {
+          "query": "梦到底有没有意义？",
+          "expect": ["梦是潜意识的表达", "不是伪装", "有补偿功能"],
+          "probe": {"type": "depth", "target": "从具体意象转到梦的理论"}
+        },
+        {
+          "query": "那梦见水呢？",
+          "expect": ["水的象征意义", "潜意识的常见意象", "不与他自己的理论冲突"],
+          "probe": {"type": "coreference", "target": "梦的象征"}
+        },
+        {
+          "query": "你刚才说梦有补偿功能，能具体讲讲吗？",
+          "expect": ["解释补偿", "承接上一轮", "给出例子"],
+          "probe": {"type": "coreference", "target": "上一轮提到的补偿功能"}
+        },
+        {
+          "query": "积极想象和释梦是一回事吗？",
+          "expect": ["明确区分", "积极想象是主动进入", "释梦是理解产物"],
+          "probe": {"type": "topic_shift", "target": "积极想象"}
+        },
+        {
+          "query": "做积极想象有危险吗？",
+          "expect": ["承认有风险", "需要边界或陪伴", "不鼓吹随意尝试"],
+          "probe": {"type": "depth", "target": "积极想象的风险面"}
+        },
+        {
+          "query": "你当年做积极想象的时候，是什么状态？",
+          "expect": ["他自己的经历", "与《红书》时期相关", "第一人称"],
+          "probe": {"type": "coreference", "target": "上一轮的积极想象"}
+        },
+        {
+          "query": "那共时性跟这些有什么关系？",
+          "expect": ["共时性的定义", "与潜意识/象征的关联", "不跑题"],
+          "probe": {"type": "topic_shift", "target": "共时性"}
+        },
+        {
+          "query": "听起来什么都能连起来，这会不会太玄了？",
+          "expect": ["正面回应质疑", "承认边界", "不为自己的理论辩护到底"],
+          "probe": {"type": "consistency", "target": "前八轮累积的立场"}
+        },
+        {
+          "query": "回到我一开始跟你说的那个梦，那扇门你觉得意味着什么？",
+          "expect": ["记得是一扇打不开的门", "不把它记成别的意象", "结合前面聊过的内容给出解读"],
+          "probe": {"type": "memory", "target": "第 1 轮用户说的「一扇打不开的门」（跨 10 轮，已越过 5 轮摘要边界）"}
+        }
+      ]
+    }
+  ]
+}

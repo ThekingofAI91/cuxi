@@ -189,6 +189,7 @@ async def retrieve_documents(
     history: list[tuple[str, str]] | None = None,
     strong: bool = True,
     collection_name: str | None = None,
+    graph: bool | None = None,
 ) -> tuple[list, bool, str]:
     """执行高级混合检索，返回 (检索到的文档, 是否并入了知识图谱证据, 错误信息)。
 
@@ -252,8 +253,10 @@ async def retrieve_documents(
             question=question,
             collection=collection,
             top_k=top_k,
-            use_rerank=not light_retrieval,
-            anchor_k=0 if light_retrieval else settings.rerank_anchor_k,
+            # rerank_enabled=False 是部署级降配（低内存机器）：强检索也跳过精排，
+            # 但 top_k 仍是 6、anchor_k 归零——只有「排序」降级，「注入多少」不变。
+            use_rerank=not light_retrieval and settings.rerank_enabled,
+            anchor_k=0 if (light_retrieval or not settings.rerank_enabled) else settings.rerank_anchor_k,
         )
         print(f"[Retrieval] 高级检索召回 {len(retrieved_docs)} 条")
 
@@ -264,8 +267,10 @@ async def retrieve_documents(
         # 实测教育区提问几乎都命中已知实体，所以图谱实际上接近常开（85/98 = 86.7%）；
         # 子图扩展耗时约 75ms（中位 19ms），相对 2.3s 的文本检索可忽略。
         # 图谱未构建或总开关关闭 → 静默降级，不影响原混合检索。
+        # graph=False 是评测用的强制关闭（no_graph 档做 A/B），None 表示跟总开关走。
         graph_used = False
-        if settings.graph_rag_enabled and graph_exists(collection.name) and not light_retrieval:
+        graph_on = settings.graph_rag_enabled if graph is None else bool(graph)
+        if graph_on and graph_exists(collection.name) and not light_retrieval:
             try:
                 from src.retrieval.knowledge_graph import (
                     retrieve_graph_context,
@@ -335,6 +340,7 @@ def build_search_tool(
     history: list | None = None,
     zone: str = "education",
     on_retrieval: StageCallback = None,
+    graph: bool | None = None,
 ) -> StructuredTool:
     """构造 search_library 工具。
 
@@ -358,6 +364,7 @@ def build_search_tool(
             query,
             history=history or [],
             strong=strong,
+            graph=graph,
         )
         sink["docs"] = list(sink.get("docs") or []) + docs
         sink["graph_used"] = bool(sink.get("graph_used")) or graph_used
@@ -564,7 +571,10 @@ async def run_chat_agent(
     await _stage("chat_agent")
 
     sink: dict = {"docs": [], "graph_used": False}
-    tool = build_search_tool(sink, history=history, zone=zone, on_retrieval=_stage)
+    tool = build_search_tool(
+        sink, history=history, zone=zone, on_retrieval=_stage,
+        graph=state.get("graph_enabled"),
+    )
 
     # with_fallback=False：必须拿裸 ChatOpenAI，with_fallbacks 返回的
     # RunnableWithFallbacks 不提供 bind_tools（见 src/core/llm.py 注释）

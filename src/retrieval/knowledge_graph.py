@@ -764,6 +764,7 @@ async def retrieve_graph_context(
     top_entities: Optional[int] = None,
     hops: Optional[int] = None,
     max_edges: Optional[int] = None,
+    max_evidence: Optional[int] = None,
     trace_out: Optional[dict] = None,
 ) -> tuple[str, list[Document]]:
     """
@@ -774,6 +775,9 @@ async def retrieve_graph_context(
         collection: ChromaDB collection（用于按名定位图谱文件）
         llm: ChatOpenAI（未传内部创建）
         top_entities / hops / max_edges: 覆盖默认配置
+        max_evidence: 最终产出几条证据，覆盖 settings.graph_max_evidence。
+            这是「注入多少条」的上限，和 max_edges（BFS 搜多宽）是两回事：
+            放宽 max_edges 不会让注入变多，只有这条会。
         trace_out: 可选轨迹容器（评测专用），填 available/matched/seeds/edges/evidence
 
     Returns:
@@ -784,6 +788,7 @@ async def retrieve_graph_context(
     top_entities = top_entities or settings.graph_top_entities
     hops = hops or settings.graph_hops
     max_edges = max_edges or settings.graph_max_edges
+    evidence_limit = max_evidence if max_evidence is not None else settings.graph_max_evidence
 
     graph = load_graph(collection.name)
     if trace_out is not None:
@@ -827,7 +832,13 @@ async def retrieve_graph_context(
     if not edges:
         return "", []
 
-    # 3) 渲染 + 生成证据文档（证据挂真实出处，并标注「知识图谱推断」不冒充原著）
+    # 3) 截断 → 渲染 + 生成证据文档（证据挂真实出处，并标注「知识图谱推断」不冒充原著）
+    #    截的是 edges 不是 ev_docs：context_text 和证据列表必须来自同一批关系，
+    #    否则模型读到的文字和引用编号对不上。
+    if evidence_limit and len(edges) > evidence_limit:
+        print(f"[KnowledgeGraph] 子图 {len(edges)} 条关系超出证据上限 {evidence_limit}，截断注入")
+        edges = edges[:evidence_limit]
+
     context_text = _render_graph_context(edges)
     ev_docs: list[Document] = []
     for e in edges:
