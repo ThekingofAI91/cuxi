@@ -37,10 +37,11 @@ from src.core.evaluation import (
 )
 
 # 评测配置（环境变量控制，用于同一批题跑不同检索模式做配对比较）
-#   EVAL_RETRIEVAL_MODE = full | vector_only | no_graph | agent
-#       no_graph 与 full 完全同口径，只关掉知识图谱（2026-11-27 加，用于 A/B 图谱收益）
+#   EVAL_RETRIEVAL_MODE = once | vector_only | no_graph | agent
+#       once   固定单次检索，改检索参数时用它做回归基线（旧名 full，仍兼容）
+#       no_graph 与 once 完全同口径，只关掉知识图谱（2026-11-27 加，用于 A/B 图谱收益）
 #   EVAL_RESULT_FILE    = 结果文件名（相对 tests/），两组必须不同，否则续跑会跳过
-RETRIEVAL_MODE = os.environ.get("EVAL_RETRIEVAL_MODE", "full")
+RETRIEVAL_MODE = os.environ.get("EVAL_RETRIEVAL_MODE", "once")
 RESULT_PATH = get_eval_result_path()
 
 from src.core.config import settings
@@ -457,6 +458,8 @@ async def get_system_answer(question: str, scene: str = "persona", character: st
             "contexts": data.get("contexts", []),
             "retrieval_trace": data.get("retrieval_trace", {}),
             "route_history": data.get("route_history", []),
+            # agent 档专用：这次请求调了几次检索工具（once/vector_only 恒为 0）
+            "retrieval_calls": data.get("retrieval_calls", 0),
         }
 
 
@@ -608,6 +611,9 @@ async def run_evaluation(difficulty: str = None, limit: int = None, pace_sec: fl
             # 过程记录（每路召回名次等）：判官不用，只给 scripts/analyze_injection.py 归因
             "retrieval_trace": system_response.get("retrieval_trace", {}),
             "route_history": system_response.get("route_history", []),
+            # agent 档：这一题调了几次检索工具。once/vector_only 恒为 0（代码只查一次）。
+            # 用来分组比较「一次检索 vs 追加检索」的得分差异。
+            "retrieval_calls": system_response.get("retrieval_calls", 0),
             "evaluation": eval_result,
             "timing": {
                 "answer_seconds": elapsed,

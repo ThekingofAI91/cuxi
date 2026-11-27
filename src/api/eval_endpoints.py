@@ -32,12 +32,14 @@ class EvalQueryRequest(BaseModel):
     query: str
     character_id: Optional[str] = "jung"
     # 检索模式，仅评测用：
-    #   full        = 现行管线（向量 + BM25 → RRF → 两段式精排 + 图谱按需）
+    #   once        = 固定单次检索（向量 + BM25 → RRF → 两段式精排 + 图谱按需），
+    #                 代码只调一次 advanced_retrieval，不问模型查不查。
+    #                 旧名 full，仍作别名接受——它容易被读成「完整链路」，实际是「只查一次」。
     #   vector_only = 基线：只用向量取 top-6，不做 BM25 / 融合 / 精排 / 图谱
-    #   no_graph    = 关掉图谱，其余与 full 完全一致（也作用于 agent 档的工具检索）
-    #   agent       = 走线上真实链路（模型自决检索）
+    #   no_graph    = 关掉图谱，其余与 once 完全一致（也作用于 agent 档的工具检索）
+    #   agent       = 走线上真实链路（模型自决检索，可 0 次 / 1 次 / 2 次）
     # 用来回答「这套管线比朴素 RAG 强多少」「图谱到底赚不赚分」，README 评测一节记着这是缺口。
-    retrieval_mode: str = "full"
+    retrieval_mode: str = "once"
     # 多轮评测：此前已完成的对话轮次，按时间正序，[{"query": "...", "answer": "..."}, ...]。
     # 单轮题不传（默认 None），此时行为与加这个字段之前完全一致——166 题基线不受影响。
     history: Optional[list[dict]] = None
@@ -68,16 +70,20 @@ async def persona_eval_endpoint(request: EvalQueryRequest):
         if q:
             eval_history.append((q, (h.get("answer") or "").strip()))
 
+    # 模式名归一化：once 是正式名，full 是旧名。老脚本、老命令里写着 full 的还能跑，
+    # 但下面三处判断统一用 mode，避免新旧名字各判一遍、以后漏改一处就分叉。
+    mode = "once" if request.retrieval_mode == "full" else request.retrieval_mode
+
     # no_graph 对 agent / 非 agent 两档都要生效，否则测出来的是「另一个配置」
-    no_graph = request.retrieval_mode == "no_graph"
+    no_graph = mode == "no_graph"
 
     try:
         # ---- 模式 agent：走线上真实链路（模型经 Tool Calling 自决检索 + 多轮）----
-        # 为什么需要这一档：full / vector_only 是「代码强制检索 + analysis_agent 一次生成」，
+        # 为什么需要这一档：once / vector_only 是「代码强制检索 + analysis_agent 一次生成」，
         # 属于隔离变量的实验链路，能测「检索改进有没有用」，但**测不到线上真实行为**——
         # 模型自决查不查、寒暄直出、多轮追加检索，这些在隔离链路里根本不会发生。
         # 2026-10-31 实测：历史 166 题的 contexts 无一为空，即模型从未获得"决定不查"的机会。
-        if request.retrieval_mode == "agent":
+        if mode == "agent":
             from framework.chat_agent import run_chat_agent
             from src.api.deps import sampling_for as _sampling_for
             from src.retrieval.stitch import with_continuation as _stitch_agent
@@ -134,6 +140,8 @@ async def persona_eval_endpoint(request: EvalQueryRequest):
                 "retrieval_trace": result.get("retrieval_trace") or {},
                 "route_history": routes,
                 "retrieved": len(docs),
+                # 这次请求调了几次检索工具：1 次 = 只查了一轮，>1 = 又追加查了
+                "retrieval_calls": result.get("retrieval_calls", 0),
             }
 
         from langchain_core.documents import Document
@@ -171,7 +179,7 @@ async def persona_eval_endpoint(request: EvalQueryRequest):
         trace = RetrievalTrace(question=question, character=character_id)
         # 基线模式：关掉 BM25、融合与精排，只用向量取前 6 条。
         # anchor_k 只在精排开启时有意义，这里一并归零，避免留下「直通 3 条」的痕迹。
-        vector_only = request.retrieval_mode == "vector_only"
+        vector_only = mode == "vector_only"
         retrieved_docs, contexts = await advanced_retrieval(
             question=question,
             collection=collection,

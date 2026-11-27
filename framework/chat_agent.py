@@ -609,6 +609,10 @@ async def run_chat_agent(
         rounds = max(1, int(getattr(settings, "tool_max_rounds", 2)))
         answer_parts: list[str] = []
         used_tool = False
+        # 本轮请求实际调了几次检索工具。一次工具调用 = 一批 6 条原文（±图谱证据），
+        # sink 直接累加不去重，所以「注入条数 ≈ 调用次数 × 单批条数」。
+        # 评测要按这个数分组（一次 vs 多次），看多检索到底赚不赚分。
+        retrieval_calls = 0
 
         # 多跑一轮不带工具的收尾：轮次用满时资料已经拿到，必须逼出答案而不是继续要资料
         for round_idx in range(rounds + 1):
@@ -638,6 +642,7 @@ async def run_chat_agent(
                 _t_tool = time.perf_counter()
                 result = await _invoke_tool(tool, call)
                 _retrieve_ms += (time.perf_counter() - _t_tool) * 1000
+                retrieval_calls += 1
                 messages.append(ToolMessage(content=result, tool_call_id=call["id"]))
         if _retrieve_ms:
             stage_mark("retrieve_ms", _retrieve_ms)
@@ -696,6 +701,7 @@ async def run_chat_agent(
             "analysis": answer,
             "retrieved_docs": docs,
             "graph_used": bool(sink.get("graph_used")),
+            "retrieval_calls": retrieval_calls,
             "route_history": route_history,
         }
 
