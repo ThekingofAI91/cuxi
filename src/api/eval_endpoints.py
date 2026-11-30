@@ -142,6 +142,8 @@ async def persona_eval_endpoint(request: EvalQueryRequest):
                 "retrieved": len(docs),
                 # 这次请求调了几次检索工具：1 次 = 只查了一轮，>1 = 又追加查了
                 "retrieval_calls": result.get("retrieval_calls", 0),
+                # 每次工具调用的检索式（模型自己拟的）与新增条数，诊断「为什么再查一次」
+                "retrieval_queries": result.get("retrieval_queries") or [],
             }
 
         from langchain_core.documents import Document

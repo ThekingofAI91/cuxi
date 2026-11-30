@@ -66,6 +66,21 @@ StageCallback = Optional[Callable[[str], Awaitable[None]]]
 # 只写"检索资料库"这种功能描述，模型会把它当成万能工具（连"你好"都去查一次）。
 SEARCH_TOOL_DESCRIPTION = """查询这位人物相关的原著与背景资料库，返回可引用的原文片段。
 
+两个检索式要分别填，分工不同：
+
+query（自然问句）——只喂语义检索。用完整问句写清你要查什么、从哪个角度问。
+  好例子：「王阳明为什么反对只在静坐上求定？」
+  坏例子：「王阳明 静坐 事上磨 关系」——这是把关键词塞进问句框，语义检索读不下去。
+  语义检索认的是句子，问得越像人话，越容易捞到意思相近但用词不同的段落。
+
+keywords（空格分词）——只喂字面检索。挑人名、书名、原文里的独特词、年份、专有名词。
+  好例子：「王阳明 静坐 事上磨 传习录」
+  用在：要精确命中某句原话、某个年份、某个只有这个人会用的词。
+  可留空——留空时两路都用 query。
+
+为什么要分开：同一件事，问句版和关键词版捞到的段落往往不一样（问句能捞到意思相近但
+用词不同的，关键词能捞到字面精确的），两路融合才不容易漏。
+
 strong 怎么填：
 - true（强检索）：走完整检索管线，返回 6 条带来源与章节的完整段落（每条 ~1000 字），回答需要在句末标 [n]。
   用在：得落到原话、具体事实、数字、年份、书名、人名上才站得住的问题。
@@ -190,6 +205,7 @@ async def retrieve_documents(
     strong: bool = True,
     collection_name: str | None = None,
     graph: bool | None = None,
+    keywords: str | None = None,
 ) -> tuple[list, bool, str]:
     """执行高级混合检索，返回 (检索到的文档, 是否并入了知识图谱证据, 错误信息)。
 
@@ -200,6 +216,10 @@ async def retrieve_documents(
     collection_name 缺省时取当前场景的语料库（一对一、HTTP 评测路径即如此）；
     圆桌的发言者各有自己的语料库，由代码强制传入——两者共用同一条强检索管线，
     差别只在"查哪个库、由谁决定触发"（一对一由模型决定，圆桌由代码决定）。
+
+    keywords：BM25 路专用的关键词串（模型自己给的空格分词）。缺省时两路都用 query。
+    给关键词串不是"多查一次"，而是让两路各拿自己最擅长的输入——向量吃自然句，
+    BM25 吃字面词，融合照旧在同一个坐标系里做。
 
     异常一律在内部消化（返回空结果 + 错误串），不向上抛：
     检索失败不该炸掉整条回答链路，调用方按"没查到"继续走即可。
@@ -243,11 +263,14 @@ async def retrieve_documents(
 
         # ---- 历史感知检索 ----
         # 场景开启 history_aware_retrieval 时，先摘要最近两轮的相关背景，
-        # 再拼当前问题；向量、BM25、精排与图谱共用这份不超过 450 字符的查询。
+        # 再拼当前问题。补出来的这份只给向量路和精排用（它们要吃完整语义）；
+        # BM25 路优先用模型自己给的关键词串——历史背景拼进去只会稀释字面命中。
         question = query
         if config and getattr(config, 'history_aware_retrieval', False):
             question = await build_history_aware_query(query, history[-2:])
             print(f"[Retrieval] 历史感知检索（相关背景摘要 + 当前问题，{len(question)} 字符）")
+        if keywords:
+            print(f"[Retrieval] BM25 分路输入: {keywords[:60]}")
 
         retrieved_docs, _contexts = await advanced_retrieval(
             question=question,
@@ -257,6 +280,7 @@ async def retrieve_documents(
             # 但 top_k 仍是 6、anchor_k 归零——只有「排序」降级，「注入多少」不变。
             use_rerank=not light_retrieval and settings.rerank_enabled,
             anchor_k=0 if (light_retrieval or not settings.rerank_enabled) else settings.rerank_anchor_k,
+            keyword_query=keywords,
         )
         print(f"[Retrieval] 高级检索召回 {len(retrieved_docs)} 条")
 
@@ -326,7 +350,13 @@ class SearchQuery(BaseModel):
     """search_library 的入参"""
 
     query: str = Field(
-        description="要查的内容，用一句自然语言描述，包含人物名、概念名或关键词"
+        description="自然问句：写清要查什么、从哪个角度问。只喂语义检索，"
+        "不要把关键词堆进来。例：王阳明为什么反对只在静坐上求定？"
+    )
+    keywords: str = Field(
+        default="",
+        description="空格分词的关键词串，只喂字面检索（BM25）。挑人名、书名、原文里的独特词、年份。"
+        "例：王阳明 静坐 事上磨 传习录。可留空，留空时两路都用 query。",
     )
     strong: bool = Field(
         default=True,
@@ -356,7 +386,7 @@ def build_search_tool(
 
     description = SEARCH_TOOL_DESCRIPTION + _ZONE_HINTS.get(zone, "")
 
-    async def _search(query: str, strong: bool = True) -> str:
+    async def _search(query: str, keywords: str = "", strong: bool = True) -> str:
         if on_retrieval is not None:
             await on_retrieval("retrieval_agent")
 
@@ -365,8 +395,24 @@ def build_search_tool(
             history=history or [],
             strong=strong,
             graph=graph,
+            keywords=(keywords or "").strip() or None,
         )
-        sink["docs"] = list(sink.get("docs") or []) + docs
+
+        # 逐次记录：模型这一轮自己拟的检索式长什么样、查回来多少条、其中多少是新的。
+        # 实测两次检索只有 9.2% 的块重复，到底是「换了角度问」还是「换了措辞问」，
+        # 只有把 query 和新增条数一起留下才答得出来。
+        _prev = list(sink.get("docs") or [])
+        _prev_keys = {(d.page_content or "")[:200] for d in _prev}
+        _new_n = sum(1 for d in docs if (d.page_content or "")[:200] not in _prev_keys)
+        sink.setdefault("queries", []).append({
+            "query": query,
+            "keywords": keywords or "",
+            "strong": bool(strong),
+            "returned": len(docs),
+            "new": _new_n,
+        })
+
+        sink["docs"] = _prev + docs
         sink["graph_used"] = bool(sink.get("graph_used")) or graph_used
 
         if error:
@@ -702,6 +748,8 @@ async def run_chat_agent(
             "retrieved_docs": docs,
             "graph_used": bool(sink.get("graph_used")),
             "retrieval_calls": retrieval_calls,
+            # 每次工具调用的检索式与新增条数（诊断「为什么要查第二次」用）
+            "retrieval_queries": sink.get("queries") or [],
             "route_history": route_history,
         }
 

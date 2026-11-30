@@ -268,6 +268,7 @@ async def advanced_retrieval(
     use_source_weight: bool = True,
     anchor_k: int = 0,
     trace_out: Optional[RetrievalTrace] = None,
+    keyword_query: Optional[str] = None,
 ) -> tuple[list[Document], list[str]]:
     """
     高级检索：向量 + BM25 + Cross-Encoder 重排序
@@ -279,7 +280,11 @@ async def advanced_retrieval(
        两段拼起来按 top_k 截断。anchor_k=0 时退化为旧行为（整池精排）
 
     Args:
-        question: 原始问题
+        question: 原始问题。**向量路只吃这个**——embedding 模型是在自然句子上训练的，
+            关键词串在语义空间里会漂（2026-11-30 实测：同一题用关键词串走向量，召回的块
+            按原问题打分的均分从 0.90 掉到 0.21）
+        keyword_query: BM25 路专用的检索式。缺省回退 question。
+            BM25 只认字面，喂关键词串比喂完整问句命中更准（实测另有两题反过来是关键词版赢）
         collection: ChromaDB collection
         top_k: 最终返回数量
         use_bm25: 是否使用 BM25 关键词检索
@@ -395,16 +400,17 @@ async def advanced_retrieval(
     _retrieval_t0 = time.perf_counter()
 
     # ---- 第一轮：原始查询的向量 + BM25（两者相互独立，并行执行）----
-    # 向量路只依赖 embedder，先发车；BM25 索引加载/构建（磁盘冷启动可达数秒）
-    # 放到并行任务里，不再阻塞向量路。RRF 按各路内部名次打分，两路结果的
-    # 合并顺序不影响得分。并发写 doc_candidates 的代码段内无 await，事件循环
-    # 单线程语义下天然互斥，无需加锁。
+    # 向量路只吃自然问句，BM25 路优先吃关键词串——两路各用自己最擅长的输入，
+    # 但榜仍然各出一条、在 fuse_by_class 里按「每类一票」融合，
+    # 不是两次独立检索拼结果（那样排名不在同一坐标系，RRF 就失效了）。
+    # 并发写 doc_candidates 的代码段内无 await，事件循环单线程语义下天然互斥，无需加锁。
+    bm25_query = (keyword_query or "").strip() or question
     vec_task = asyncio.create_task(_vector_pass([question]))
 
     async def _bm25_first_pass():
         bm25_ready = await asyncio.to_thread(_ensure_bm25_ready, collection)
         print(f"[Advanced Retrieval] BM25 索引就绪: {bm25_ready[1].document_count} 条文档")
-        return bm25_ready[1], await _bm25_pass([question], bm25_ready[1])
+        return bm25_ready[1], await _bm25_pass([bm25_query], bm25_ready[1])
 
     bm25_task = asyncio.create_task(_bm25_first_pass()) if use_bm25 else None
     bm25_index = None

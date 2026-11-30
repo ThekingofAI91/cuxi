@@ -118,10 +118,11 @@ def _patch_llm(monkeypatch, llm):
 
 
 def _patch_retrieval(monkeypatch, docs=None, strong_capture=None, boom=False):
-    async def fake_retrieve(query, history=None, strong=True, graph=None):
+    async def fake_retrieve(query, history=None, strong=True, graph=None, keywords=None):
         if strong_capture is not None:
             strong_capture["strong"] = strong
             strong_capture["graph"] = graph
+            strong_capture["keywords"] = keywords
         if boom:
             raise RuntimeError("检索后端炸了")
         return list(docs or []), False, ""
@@ -210,6 +211,43 @@ def test_strong_defaults_to_true_when_model_omits_it(monkeypatch):
 
     asyncio.run(sa.run_chat_agent(_base_state()))
     assert cap["strong"] is True
+
+
+def test_keywords_reach_retrieval_when_model_provides_them(monkeypatch):
+    """模型给了 keywords → 原样传给检索层（BM25 分路输入）。
+
+    分工是「一个工具两个入参」：query 喂向量，keywords 喂 BM25。
+    这一层把 keywords 吞掉的话，模型给得再准也白搭。
+    """
+    cap: dict = {}
+    _patch_retrieval(monkeypatch, FAKE_DOCS, strong_capture=cap)
+    _patch_llm(monkeypatch, ScriptedLLM([
+        _search_round('{"query": "王阳明为什么反对只在静坐上求定？", '
+                      '"keywords": "王阳明 静坐 事上磨 传习录"}'),
+        [_text("静坐只是入门方便。")],
+    ]))
+
+    asyncio.run(sa.run_chat_agent(_base_state()))
+
+    assert cap["keywords"] == "王阳明 静坐 事上磨 传习录"
+
+
+def test_keywords_become_none_when_model_omits_them(monkeypatch):
+    """模型没给 keywords → 传 None（两路都用 query），不能传空串。
+
+    传空串会让 advanced_retrieval 的 BM25 分路拿到空 query，
+    比「两条路都用原问题」还糟——那等于把字面路彻底废掉。
+    """
+    cap: dict = {}
+    _patch_retrieval(monkeypatch, FAKE_DOCS, strong_capture=cap)
+    _patch_llm(monkeypatch, ScriptedLLM([
+        _search_round('{"query": "格物致知"}'),
+        [_text("回答")],
+    ]))
+
+    asyncio.run(sa.run_chat_agent(_base_state()))
+
+    assert cap["keywords"] is None
 
 
 @pytest.mark.parametrize("zone, hint", [
