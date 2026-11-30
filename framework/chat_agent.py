@@ -637,30 +637,23 @@ async def run_chat_agent(
         "temperature": _sampling.get(
             "temperature", 0.8 if character_role_prompt else 0.6
         ),
-        "max_tokens": _zone_cap,
-        # 关推理：这个模型默认会先吐 reasoning_content，实测占 completion 的 67%
-        # （765 token 里 511 是推理），资料一多就把 max_tokens 吃干、正文截成半句。
-        # 角色扮演要的是成段的文风和内容，不是解题步骤，关掉只有好处：
-        # 同 prompt 下正文从 396 字变 570 字，首 token 也不用等推理跑完。
-        "reasoning_effort": "none",
+        # 额度按「推理 + 正文」一起算，不靠关推理省额度。
+        # 实测这个模型推理占 completion 的 67%（765 token 里 511 是推理），
+        # 1600 的额度下正文写到 780 字就撞顶（乌利亚题只剩半句）。
+        # 翻倍到 3200 后，推理照跑，正文 1026 字自然写完。
+        # max_tokens 只是上限、不是目标长度，模型写完自己会停，不产生额外费用。
+        "max_tokens": _zone_cap * 2,
     }
     for _k in ("top_p", "frequency_penalty", "presence_penalty", "seed"):
         if _sampling.get(_k) is not None:
             _llm_kwargs[_k] = _sampling[_k]
 
     try:
-        # 生成轮：关推理。这一轮要的是成段文风，推理只吃 max_tokens，吃多了正文被截断。
+        # 所有轮次都保留推理：决策轮要想清楚「该不该查、查什么」，
+        # 落笔轮要想清楚「这些资料怎么用」。关推理省下的是正文额度，
+        # 代价是模型跳过判断直接写（实测同一道题从查 2 次变 0 次）。
         llm = get_chat_llm(**_llm_kwargs)
-        # 决策轮：保留推理。模型要在这一轮判断「该不该查、查什么」，
-        # 关掉后它常常跳过判断直接开始写正文（2026-11-30 实测：同一道题从查 2 次变 0 次，
-        # 日志里连「第 N 轮：模型请求检索」都不出现）。
-        # 两轮用不同配置：判断要脑子，落笔要手感，混在一起两边都不讨好。
-        _tool_kwargs = {k: v for k, v in _llm_kwargs.items() if k != "reasoning_effort"}
-        # 额度翻倍：带工具的这一轮是「边判断边落笔」——它可能先推理再直接写完，
-        # 1600 里推理吃掉约 500，正文写到 780 字就撞顶（实测乌利亚题就断在这里）。
-        # max_tokens 只是上限、不是目标长度，模型写完自己会停，不写满不产生费用。
-        _tool_kwargs["max_tokens"] = _zone_cap * 2
-        llm_with_tools = get_chat_llm(**_tool_kwargs).bind_tools([tool])
+        llm_with_tools = llm.bind_tools([tool])
 
         messages = build_direct_messages(
             query,
@@ -703,7 +696,7 @@ async def run_chat_agent(
                     # 被 max_tokens 截断，不是模型写完了。流式下正文已经推给前端，
                     # 重试会让用户看到「半句 + 整段」两遍，所以这里只告警不重来。
                     print(f"[Chat Agent] 回答被 max_tokens 截断（本轮 {len(text)} 字），"
-                          f"检查 prompt 长度或推理是否已关闭")
+                          f"推理也吃这份额度，检查 _zone_cap * 2 是否够")
                 if not text.strip() and not answer_parts[:-1]:
                     print("[Chat Agent] 本轮重试后仍无任何输出，交给上层兜底")
                 break
