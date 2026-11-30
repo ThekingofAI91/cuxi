@@ -488,6 +488,12 @@ async def _generate_direct_response(
                 "temperature", 0.8 if character_role_prompt else 0.6
             ),
             "max_tokens": max_tokens,
+            # 关推理（2026-11-30）。角色扮演不需要长思考，代价却很大：
+            # 实测同一段提示默认模式 completion_tokens=765 里 reasoning 占 511（67%），
+            # 正文只剩 396 字；关掉后 342 token 写出 570 字。资料一多、问题一复杂，
+            # 推理会把 max_tokens 吃干，正文被截断成半句话（实测出现过只剩「*荣格」3 字）。
+            # 顺带首 token 也不再等推理跑完。
+            "reasoning_effort": "none",
         }
         for _k in ("top_p", "frequency_penalty", "presence_penalty", "seed"):
             if _sampling.get(_k) is not None:

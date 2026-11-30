@@ -138,10 +138,20 @@ def test_save_then_status_roundtrip(client, no_env_key):
     body = resp.json()
     assert body["configured"] is True
     assert body["source"] == "user"
-    assert body["model"] == "deepseek-chat"
-    # 回传的必须是脱敏串
-    assert body["api_key_masked"] == "sk-use********7654"
+    # 已配置后接口只说「配好了」，不回传任何运维细节：
+    # base_url / model / 脱敏 Key 全部为空，F12 里也翻不出来。
+    assert body["official"] is True
+    assert body["model"] == ""
+    assert body["base_url"] == ""
+    assert body["fallback_model"] == ""
+    assert body["api_key_masked"] == ""
     assert "sk-user-filled-987654" not in resp.text
+
+    # 真正写进去的值要从存储层读：接口只是不回显，不是没保存
+    cfg_now = rc.resolve(cfg.settings)
+    assert cfg_now["model"] == "deepseek-chat"
+    assert cfg_now["base_url"] == "https://api.deepseek.com"
+    assert cfg_now["api_key"] == "sk-user-filled-987654"
 
 
 def test_save_rejects_bad_base_url(client, no_env_key):

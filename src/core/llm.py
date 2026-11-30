@@ -103,6 +103,13 @@ def _shared_async_http_client():
         return None
 
 
+def _is_moonshot(kwargs: dict) -> bool:
+    """这家（Kimi / Moonshot）不认 reasoning_effort，传了会 400。"""
+    model = str(kwargs.get("model") or "").lower()
+    base_url = str(kwargs.get("base_url") or "").lower()
+    return "moonshot" in base_url or "kimi" in model or "moonshot" in model
+
+
 def get_chat_llm(*, with_fallback: bool = True, **kwargs: Any) -> Runnable:
     """创建 ChatOpenAI 实例，默认注入超时/重试/模型/密钥配置。
 
@@ -139,6 +146,13 @@ def get_chat_llm(*, with_fallback: bool = True, **kwargs: Any) -> Runnable:
 
     explicit_model = "model" in kwargs
     kwargs.setdefault("model", cfg["model"])
+
+    # reasoning_effort 不是通用参数：OpenAI / DeepSeek 系认，Kimi 直接 400。
+    # 设置页里 Kimi 是内置预设，开源用户很可能就选它，所以在这个唯一入口统一剥掉，
+    # 免得每个调用点各写一遍「是不是 kimi」。
+    if "reasoning_effort" in kwargs and _is_moonshot(kwargs):
+        kwargs.pop("reasoning_effort")
+
     llm = ChatOpenAI(**kwargs)
 
     # 显式指定 model 的场景（如特殊用途模型）不套 fallback，避免行为被意外替换；
