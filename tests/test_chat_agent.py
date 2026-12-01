@@ -250,14 +250,11 @@ def test_keywords_become_none_when_model_omits_them(monkeypatch):
     assert cap["keywords"] is None
 
 
-@pytest.mark.parametrize("zone, hint", [
-    ("education", "教育成长区"),
-    ("entertainment", "娱乐区"),
-])
-def test_tool_description_carries_zone_hint(zone, hint):
-    """合并路由后，靠工具描述里的分区倾向把两区的默认力度分开"""
-    tool = build_search_tool({}, zone=zone)
-    assert hint in tool.description
+def test_tool_description_is_zone_independent():
+    """检索强度只看问题本身：工具描述不再按分区给不同倾向。"""
+    tool = build_search_tool({})
+    assert "什么时候用哪种强度" in tool.description
+    assert "本区倾向" not in tool.description
 
 
 # ============================================================

@@ -102,25 +102,19 @@ strong 怎么填：
 判断标准：这句话要答得可信，是不是非有"凭据"不可？是，就查；只是"说句话"，就别查。
 查到资料就用里面的原文与说法支撑回答；没查到就直说想不起来了，不要编造出处。"""
 
-# 分区倾向：合并路由之后，靠这段提示把教育区的"要凭据"与娱乐区的"要像真人"分开，
-# 否则模型可能给娱乐区开全管线（慢）或给教育区只给模糊印象（不可溯源）。
-_ZONE_HINTS = {
-    "education": """
+# 检索强度只按问题本身判断，不按分区。分区只影响回答长度（_zone_cap），
+# 不再影响「该不该查、查到多深」——同一套纪律对所有人。
+_SEARCH_HINT = """
 
-【本区倾向】当前角色属教育成长区，回答讲究可溯源：多数实质提问用 strong=true；
-只有纯寒暄、闲聊、随口一问才用 strong=false，或者干脆不调本工具。
-注意：不要因为「这个人我熟」就跳过检索——你对当代人物的印象多半来自网上转述，不是本语料。""",
-    "entertainment": """
-
-【本区倾向】当前角色属娱乐区，讲究像真人一样自然短答：默认 strong=false
-（够用的背景印象即可）；只有用户明确追问具体出处、原话、年份、数字这些硬事实时才用 true。""",
-}
+【什么时候用哪种强度】只看问题本身，不看角色属于哪个区：
+- 事实类问题（他的经历、言论、观点、作品，或某个说法是什么意思）：strong=true，走完整管线。
+- 只想补一点背景、不需要逐句可溯源：strong=false。
+- 纯寒暄、附和、玩笑：不调本工具。"""
 
 # 检索纪律：挂在 system 的最后一条（人设、历史、后历史指令之后、用户提问之前），
 # 专治「我以为我知道」。2026-12-01 全量评测里 9 道 0 检索题全是峰哥 / 张雪峰，
 # 模型凭记忆直接答、语料一次没碰：忠实度 2.0、上下文精确度 1.0，五维合计只有 13.25。
 # 光在工具描述里写「应该用它」不够——工具描述是"可选菜单"，system 末尾才是"规矩"。
-# 娱乐区同样要查，只是按该区默认走 light（strong=false），不强制开全管线。
 _AGENT_SEARCH_DISCIPLINE = """【检索纪律】
 动笔之前先查一次资料库，这是硬性要求，不是建议。
 - 问题涉及这位人物的经历、言论、观点、作品，或问某个说法是什么意思，先调用 search_library。
@@ -382,14 +376,13 @@ class SearchQuery(BaseModel):
 def build_search_tool(
     sink: dict,
     history: list | None = None,
-    zone: str = "education",
     on_retrieval: StageCallback = None,
     graph: bool | None = None,
 ) -> StructuredTool:
     """构造 search_library 工具。
 
-    工具是一层闭包，需要感知本轮请求的上下文（对话历史用于指代消解、
-    分区决定描述里的倾向提示），所以按请求现场构造，不做全局单例。
+    工具是一层闭包，需要感知本轮请求的上下文（对话历史用于指代消解），
+    所以按请求现场构造，不做全局单例。
 
     Args:
         sink: 结果收集容器，检索到的文档写进 sink["docs"]、sink["graph_used"]。
@@ -398,7 +391,7 @@ def build_search_tool(
         on_retrieval: 进度回调——检索真正要跑之前触发一次，前端据此显示"翻查原著"。
     """
 
-    description = SEARCH_TOOL_DESCRIPTION + _ZONE_HINTS.get(zone, "")
+    description = SEARCH_TOOL_DESCRIPTION + _SEARCH_HINT
 
     async def _search(query: str, keywords: str = "", strong: bool = True) -> str:
         if on_retrieval is not None:
@@ -638,7 +631,7 @@ async def run_chat_agent(
 
     sink: dict = {"docs": [], "graph_used": False}
     tool = build_search_tool(
-        sink, history=history, zone=zone, on_retrieval=_stage,
+        sink, history=history, on_retrieval=_stage,
         graph=state.get("graph_enabled"),
     )
 
