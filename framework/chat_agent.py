@@ -108,12 +108,26 @@ _ZONE_HINTS = {
     "education": """
 
 【本区倾向】当前角色属教育成长区，回答讲究可溯源：多数实质提问用 strong=true；
-只有纯寒暄、闲聊、随口一问才用 strong=false，或者干脆不调本工具。""",
+只有纯寒暄、闲聊、随口一问才用 strong=false，或者干脆不调本工具。
+注意：不要因为「这个人我熟」就跳过检索——你对当代人物的印象多半来自网上转述，不是本语料。""",
     "entertainment": """
 
 【本区倾向】当前角色属娱乐区，讲究像真人一样自然短答：默认 strong=false
 （够用的背景印象即可）；只有用户明确追问具体出处、原话、年份、数字这些硬事实时才用 true。""",
 }
+
+# 检索纪律：挂在 system 的最后一条（人设、历史、后历史指令之后、用户提问之前），
+# 专治「我以为我知道」。2026-12-01 全量评测里 9 道 0 检索题全是峰哥 / 张雪峰，
+# 模型凭记忆直接答、语料一次没碰：忠实度 2.0、上下文精确度 1.0，五维合计只有 13.25。
+# 光在工具描述里写「应该用它」不够——工具描述是"可选菜单"，system 末尾才是"规矩"。
+# 娱乐区同样要查，只是按该区默认走 light（strong=false），不强制开全管线。
+_AGENT_SEARCH_DISCIPLINE = """【检索纪律】
+动笔之前先查一次资料库，这是硬性要求，不是建议。
+- 问题涉及这位人物的经历、言论、观点、作品，或问某个说法是什么意思，先调用 search_library。
+- 不要用你记忆里的印象代替语料。这些人的话在网上有大量转述与误传，你记住的版本很可能是错的；
+  越是当代人物，越容易把段子和二次解读当成原话。
+- 就算你确信自己知道答案，也要先查——查完发现与印象一致，再照常回答。
+- 只有纯寒暄（打招呼、道谢、告别）可以不查。"""
 
 
 # ============================================================
@@ -665,6 +679,9 @@ async def run_chat_agent(
             post_history_directive=state.get("post_history_directive"),
             user_memory=state.get("user_memory"),
         )
+        # 检索纪律压在最末一位：必须在用户提问之前插入——build_direct_messages
+        # 返回的列表末尾已经是 user 消息，append 到列表尾部等于放到提问之后，白搭。
+        messages.insert(len(messages) - 1, ("system", _AGENT_SEARCH_DISCIPLINE))
         stage_mark("prompt_ms", (time.perf_counter() - _t_enter) * 1000)
 
         rounds = max(1, int(getattr(settings, "tool_max_rounds", 2)))
