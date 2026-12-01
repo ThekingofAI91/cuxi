@@ -102,8 +102,8 @@ strong 怎么填：
 判断标准：这句话要答得可信，是不是非有"凭据"不可？是，就查；只是"说句话"，就别查。
 查到资料就用里面的原文与说法支撑回答；没查到就直说想不起来了，不要编造出处。"""
 
-# 检索强度只按问题本身判断，不按分区。分区只影响回答长度（_zone_cap），
-# 不再影响「该不该查、查到多深」——同一套纪律对所有人。
+# 检索强度只按问题本身判断，不按分区。分区只影响资料怎么呈现（带不带来源），
+# 不决定「该不该查、查到多深」，也不决定能写多长。
 _SEARCH_HINT = """
 
 【什么时候用哪种强度】只看问题本身，不看角色属于哪个区：
@@ -122,6 +122,9 @@ _AGENT_SEARCH_DISCIPLINE = """【检索纪律】
   越是当代人物，越容易把段子和二次解读当成原话。
 - 就算你确信自己知道答案，也要先查——查完发现与印象一致，再照常回答。
 - 只有纯寒暄（打招呼、道谢、告别）可以不查。"""
+
+# 回答长度上限：全角色统一。分区只决定资料怎么呈现（带不带来源），不决定能写多长。
+_MAX_ANSWER_TOKENS = 3200
 
 
 # ============================================================
@@ -638,18 +641,16 @@ async def run_chat_agent(
     # with_fallback=False：必须拿裸 ChatOpenAI，with_fallbacks 返回的
     # RunnableWithFallbacks 不提供 bind_tools（见 src/core/llm.py 注释）
     _sampling = state.get("sampling") or {}
-    _zone_cap = 300 if zone == "entertainment" else 1600
     _llm_kwargs: dict[str, Any] = {
         "with_fallback": False,
         "temperature": _sampling.get(
             "temperature", 0.8 if character_role_prompt else 0.6
         ),
-        # 额度按「推理 + 正文」一起算，不靠关推理省额度。
-        # 实测这个模型推理占 completion 的 67%（765 token 里 511 是推理），
-        # 1600 的额度下正文写到 780 字就撞顶（乌利亚题只剩半句）。
-        # 翻倍到 3200 后，推理照跑，正文 1026 字自然写完。
+        # 上限对所有角色一致，不再按分区限制长度——跟峰哥聊哲学也不该被 300 卡死。
+        # 额度按「推理 + 正文」一起算：实测推理占 completion 的 67%（765 里 511），
+        # 1600 下正文写到 780 字就撞顶；3200 能装下推理加一千多字正文。
         # max_tokens 只是上限、不是目标长度，模型写完自己会停，不产生额外费用。
-        "max_tokens": _zone_cap * 2,
+        "max_tokens": _MAX_ANSWER_TOKENS,
     }
     for _k in ("top_p", "frequency_penalty", "presence_penalty", "seed"):
         if _sampling.get(_k) is not None:
@@ -706,7 +707,7 @@ async def run_chat_agent(
                     # 被 max_tokens 截断，不是模型写完了。流式下正文已经推给前端，
                     # 重试会让用户看到「半句 + 整段」两遍，所以这里只告警不重来。
                     print(f"[Chat Agent] 回答被 max_tokens 截断（本轮 {len(text)} 字），"
-                          f"推理也吃这份额度，检查 _zone_cap * 2 是否够")
+                          f"推理也吃这份额度，检查 _MAX_ANSWER_TOKENS 是否够")
                 if not text.strip() and not answer_parts[:-1]:
                     print("[Chat Agent] 本轮重试后仍无任何输出，交给上层兜底")
                 break
@@ -749,7 +750,7 @@ async def run_chat_agent(
                 _timed_callback,
                 session_id=session_id,
                 context=context,
-                max_tokens=300 if zone == "entertainment" else None,
+                max_tokens=_MAX_ANSWER_TOKENS,
                 zone=zone,
                 post_history_directive=state.get("post_history_directive"),
                 sampling=state.get("sampling"),
