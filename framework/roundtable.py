@@ -328,6 +328,22 @@ def _speeches_of(ledger: dict, cid: str) -> int:
     return int((ledger.get(cid) or {}).get("speeches", 0))
 
 
+def rank_bids(
+    bids: list[dict], *, ledger: dict, quota: int, transcript: list[dict]
+) -> list[dict]:
+    """投标排序：紧迫度 → 剩余配额 → 距上次发言 → id。
+
+    剩余配额多的先：还有两次机会的人，比只剩一次的人更该抓住这一轮。
+    抽成独立函数是为了让测试直接测生产逻辑，而不是在测试里抄一份排序键。
+    """
+    return sorted(bids, key=lambda i: (
+        -int(i.get("urgency") or 1),
+        -int(quota - _speeches_of(ledger, str(i.get("character_id") or ""))),
+        _last_spoke_round(transcript, str(i.get("character_id") or "")),
+        str(i.get("character_id") or ""),
+    ))
+
+
 async def _retrieve_for_speaker(collection_name: str, query: str) -> str:
     """检索某发言者**自己**的知识库，作为其发言的依据。
 
@@ -983,11 +999,7 @@ async def host_node(state: RoundtableState) -> dict:
         i for i in receipts if i.get("want") and i.get("status") != "error"
         and str(i.get("character_id") or "") in eligible
     ]
-    round_bids.sort(key=lambda i: (
-        -int(i.get("urgency") or 1),
-        _last_spoke_round(transcript, str(i.get("character_id") or "")),
-        str(i.get("character_id") or ""),
-    ))
+    round_bids = rank_bids(round_bids, ledger=ledger, quota=quota, transcript=transcript)
     candidates = [{
         "id": str(i["character_id"]), "name": _name_of(state, str(i["character_id"])),
         "speeches": _speeches_of(ledger, str(i["character_id"])), "quota": quota,

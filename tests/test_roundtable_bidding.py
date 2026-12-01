@@ -103,24 +103,29 @@ def _bid(cid, urgency, *, want=True):
 def test_urgency_wins():
     """urgency 高者优先，跟先后顺序无关。"""
     bids = [_bid("b", 3), _bid("a", 5), _bid("c", 4)]
-    bids.sort(key=lambda i: (-int(i["urgency"]), 0, i["character_id"]))
-    assert bids[0]["character_id"] == "a"
+    ranked = rt.rank_bids(bids, ledger={}, quota=4, transcript=[])
+    assert [i["character_id"] for i in ranked] == ["a", "c", "b"]
 
 
 def test_tie_breaks_by_longest_silence():
-    """urgency 相同时，距上次发言最久的人优先（从没说过 = -1，排最前）。"""
+    """紧迫度与剩余配额都相同时，距上次发言最久的人优先（从没说过 = -1，排最前）。"""
     transcript = [
         {"character_id": "a", "content": "a 刚刚说过", "kind": "rebuttal", "round": 2},
         {"character_id": "b", "content": "b 上一轮说过", "kind": "rebuttal", "round": 1},
     ]
     bids = [_bid("a", 4), _bid("b", 4), _bid("c", 4)]
-    bids.sort(key=lambda i: (
-        -int(i["urgency"]),
-        rt._last_spoke_round(transcript, i["character_id"]),
-        i["character_id"],
-    ))
+    ranked = rt.rank_bids(bids, ledger={}, quota=4, transcript=transcript)
     # c 从没发过言（-1），b 是第 1 轮，a 是第 2 轮
-    assert [i["character_id"] for i in bids] == ["c", "b", "a"]
+    assert [i["character_id"] for i in ranked] == ["c", "b", "a"]
+
+
+def test_more_remaining_quota_beats_longer_silence():
+    """紧迫度相同时先比剩余配额：还剩三次的 b 压过只剩一次的 a，哪怕 a 更久没说话。"""
+    transcript = [{"character_id": "b", "content": "b 刚说过", "kind": "rebuttal", "round": 1}]
+    ledger = {"a": {"speeches": 3}, "b": {"speeches": 1}}
+    bids = [_bid("a", 4), _bid("b", 4)]
+    ranked = rt.rank_bids(bids, ledger=ledger, quota=4, transcript=transcript)
+    assert [i["character_id"] for i in ranked] == ["b", "a"]
 
 
 def test_last_spoke_round_reads_latest_occurrence():
