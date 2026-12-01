@@ -114,6 +114,7 @@ def validate_intent(raw: str, *, transcript: list[dict], speaker_id: str) -> dic
     target = obj.get("target")
     if not isinstance(target, dict):
         raise IntentValidationError("want=true 时 target 必须是对象")
+    # speaker 只为兼容旧输出保留：模型硬塞也不判废，但值一律不采信，姓名按 speaker_id 回填
     if set(target) - {"speaker", "speaker_id", "turn_id", "quote"}:
         raise IntentValidationError("target 包含契约之外的字段")
     target_speaker_id = _nonempty_text(target, "speaker_id", prefix="target.")
@@ -132,9 +133,9 @@ def validate_intent(raw: str, *, transcript: list[dict], speaker_id: str) -> dic
         raise IntentValidationError("target.speaker_id 与该 turn_id 的真实发言者不一致")
     if quote not in turn["content"]:
         raise IntentValidationError("target.quote 不是所选发言的连续原文，请逐字复制，不能改写或拼接")
+    # 展示名不采信模型输出：target.speaker 是可选的便利字段，写错（如「荣格博士」）
+    # 不该让整条投标作废。姓名一律按 speaker_id 从发言记录里回填。
     display_name = turn.get("name") or target_speaker_id
-    if "speaker" in target and target["speaker"] != display_name:
-        raise IntentValidationError("target.speaker 与 speaker_id 对应的真实姓名不一致")
     return {
         "want": True, "urgency": urgency, "reason": reason, "move": move,
         "target": {

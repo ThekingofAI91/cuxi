@@ -110,7 +110,6 @@ def test_targets_require_stable_speaker_and_turn_identity(field):
     {"speaker_id": "b", "turn_id": "turn-999", "quote": "情绪不是事实"},
     {"speaker_id": "c", "turn_id": "turn-2", "quote": "情绪不是事实"},
     {"speaker_id": "b", "turn_id": "turn-4", "quote": "情绪不是事实"},
-    {"speaker_id": "b", "turn_id": "turn-2", "quote": "情绪不是事实", "speaker": "丙"},
     {"speaker_id": "a", "turn_id": "turn-1", "quote": "我自己的观点"},
 ])
 def test_wrong_character_turn_name_and_self_citation_are_rejected(target):
@@ -118,6 +117,15 @@ def test_wrong_character_turn_name_and_self_citation_are_rejected(target):
     proposal["target"] = target
     with pytest.raises(IntentValidationError):
         _validate(proposal)
+
+
+def test_model_supplied_display_name_is_ignored_not_trusted():
+    """target.speaker 是可选的展示名：写错也不判废，姓名一律按 speaker_id 回填。"""
+    proposal = _proposal()
+    proposal["target"]["speaker"] = "丙"
+    bid = _validate(proposal)
+    assert bid["target"]["speaker"] == "乙"
+    assert bid["target"]["speaker_id"] == "b"
 
 
 @pytest.mark.parametrize("quote", [
