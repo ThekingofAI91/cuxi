@@ -51,9 +51,14 @@ def _warmup_sync():
         print("[Warmup] Embedding 模型就绪", flush=True)
 
         # 2. 预热 Cross-Encoder 重排序模型（560M 参数，首次加载 10-30s）
-        from src.retrieval.reranker import get_reranker
-        get_reranker().model
-        print("[Warmup] Rerank 模型就绪", flush=True)
+        # RERANK_ENABLED=false 时不加载：模型根本不进内存，检索走 RRF 融合排名。
+        # 这是 2G 内存机器唯一能把常驻内存压到 1GB 以下的办法（模型本身 1.1GB）。
+        if settings.rerank_enabled:
+            from src.retrieval.reranker import get_reranker
+            get_reranker().model
+            print("[Warmup] Rerank 模型就绪", flush=True)
+        else:
+            print("[Warmup] RERANK_ENABLED=false，跳过重排模型加载", flush=True)
 
         # 3. 预热各角色 collection 的 BM25 索引（全量拉取 + 构建，耗时大头）
         from framework.runtime import get_chroma_client
@@ -253,12 +258,15 @@ if __name__ == "__main__":
             print("[Warmup] Embedding 模型预加载完成")
         except Exception as e:
             print(f"[Warmup] Embedding 模型预加载失败: {e}")
-        try:
-            from src.retrieval.reranker import get_reranker
-            get_reranker().model
-            print("[Warmup] Rerank 模型预加载完成")
-        except Exception as e:
-            print(f"[Warmup] Rerank 模型预加载失败: {e}")
+        if settings.rerank_enabled:
+            try:
+                from src.retrieval.reranker import get_reranker
+                get_reranker().model
+                print("[Warmup] Rerank 模型预加载完成")
+            except Exception as e:
+                print(f"[Warmup] Rerank 模型预加载失败: {e}")
+        else:
+            print("[Warmup] RERANK_ENABLED=false，跳过重排模型预加载")
     
     uvicorn.run(
         "main:app",

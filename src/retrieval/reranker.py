@@ -101,6 +101,11 @@ class Reranker:
     @property
     def model(self):
         """延迟加载 Cross-Encoder 模型（线程安全，只加载一次）"""
+        # 部署级关闭（RERANK_ENABLED=false）：任何调用路径都不得把模型拉进内存。
+        # 直接返回 "fallback" 后走 RRF 分数排序，行为与「模型加载失败」完全一致，
+        # 这样就算某个端点（如评测）忘了传 use_rerank=False，也不会把 1.1GB 模型拉起来。
+        if not settings.rerank_enabled:
+            return "fallback"
         if self._model is None:
             with self._LOAD_LOCK:
                 if self._model is None:  # 双重检查，防止并发重复加载
