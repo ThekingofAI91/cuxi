@@ -1,0 +1,28 @@
+{
+  "title": "片段：她一直梦见死去的丈夫",
+  "resolution": [1920, 1080],
+  "gap": 0.42,
+  "speakers": {
+    "A": {
+      "name": "荣格",
+      "voice": "zh-CN-YunjianNeural",
+      "rate": "-8%",
+      "pitch": "-8Hz",
+      "tint": "#E2D4B8",
+      "portrait": "../photos/jung.png"
+    },
+    "B": {
+      "name": "弗洛伊德",
+      "voice": "zh-CN-YunxiNeural",
+      "rate": "+6%",
+      "pitch": "+6Hz",
+      "tint": "#CBA87C",
+      "portrait": "../photos/freud.png"
+    }
+  },
+  "lines": [
+    { "s": "A", "t": "她又梦见了他。第七年了，每夜都梦见。" },
+    { "s": "B", "t": "那是哀悼没有完成。她在拒绝承认，那个人已经走了。" },
+    { "s": "A", "t": "或者，那是她唯一还能见到他的地方。" }
+  ]
+}
