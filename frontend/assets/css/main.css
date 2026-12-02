@@ -162,7 +162,7 @@
   }
   .zone-card {
     width: 100%; min-height: 184px;
-    display: flex; flex-direction: column; align-items: flex-start; gap: 12px;
+    display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: 12px;
     padding: 28px 26px;
     background: #FFFFFF; border: 1px solid #E6E3DA; border-radius: 14px;
     cursor: pointer; text-align: left; font-family: inherit;
@@ -504,8 +504,11 @@ body[data-theme='original'] {
 
   .chat-container { flex: 1; overflow-y: auto; }
   .chat-scroll { max-width: 780px; margin: 0 auto; padding: 12px 28px 28px; }
-  .main-area.centered-empty .chat-container { flex: 0 0 auto; overflow: visible; }
-  .main-area.centered-empty .chat-scroll { padding-bottom: 8px; }
+  .main-area.centered-empty .chat-container { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+  .main-area.centered-empty .chat-scroll {
+    min-height: 100%; display: flex; flex-direction: column; justify-content: center;
+    padding-bottom: 8px;
+  }
   .main-area.centered-empty .input-area { border-top: none; }
 
   /* ===== 消息 ===== */
@@ -840,7 +843,7 @@ body[data-theme='original'] {
 
   body[data-theme="paper"] .chat-container { flex: 1; overflow-y: auto; }
   body[data-theme="paper"] .chat-scroll { max-width: 860px; margin: 0 auto; padding: 14px 40px 34px; }
-  body[data-theme="paper"] .main-area.centered-empty .chat-container { flex: 0 0 auto; overflow: visible; }
+  body[data-theme="paper"] .main-area.centered-empty .chat-container { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
   body[data-theme="paper"] .main-area.centered-empty .chat-scroll { padding-bottom: 10px; }
   body[data-theme="paper"] .main-area.centered-empty .input-area { border-top: none; }
 
@@ -1067,7 +1070,7 @@ body[data-theme='original'] {
 
   body[data-theme="noir"] .chat-container { flex: 1; overflow-y: auto; }
   body[data-theme="noir"] .chat-scroll { max-width: 880px; margin: 0 auto; padding: 14px 40px 34px; }
-  body[data-theme="noir"] .main-area.centered-empty .chat-container { flex: 0 0 auto; overflow: visible; }
+  body[data-theme="noir"] .main-area.centered-empty .chat-container { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
   body[data-theme="noir"] .main-area.centered-empty .chat-scroll { padding-bottom: 10px; }
   body[data-theme="noir"] .main-area.centered-empty .input-area { border-top: none; }
 
@@ -1305,7 +1308,7 @@ body[data-theme='original'] {
 
   body[data-theme="street"] .chat-container { flex: 1; overflow-y: auto; }
   body[data-theme="street"] .chat-scroll { max-width: 860px; margin: 0 auto; padding: 14px 32px 34px; }
-  body[data-theme="street"] .main-area.centered-empty .chat-container { flex: 0 0 auto; overflow: visible; }
+  body[data-theme="street"] .main-area.centered-empty .chat-container { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
   body[data-theme="street"] .main-area.centered-empty .chat-scroll { padding-bottom: 10px; }
   body[data-theme="street"] .main-area.centered-empty .input-area { border-top: none; }
 
@@ -1553,7 +1556,7 @@ body[data-theme='original'] {
 
   body[data-theme="live"] .chat-container { flex: 1; overflow-y: auto; }
   body[data-theme="live"] .chat-scroll { max-width: 860px; margin: 0 auto; padding: 14px 32px 34px; }
-  body[data-theme="live"] .main-area.centered-empty .chat-container { flex: 0 0 auto; overflow: visible; }
+  body[data-theme="live"] .main-area.centered-empty .chat-container { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
   body[data-theme="live"] .main-area.centered-empty .chat-scroll { padding-bottom: 10px; }
   body[data-theme="live"] .main-area.centered-empty .input-area { border-top: none; }
 
@@ -1822,7 +1825,11 @@ body[data-theme='original'] {
      开会期间设置面板必须在舞台上位（同 .auth-modal 那个坑） */
   .rt-setup[hidden] { display: none; }
   .rt-intro { text-align: center; padding: 2px 0 6px; }
-  .rt-brand { font-size: 12px; letter-spacing: 2px; color: #6B6B66; margin: 0; }
+  .rt-brand {
+    font-family: "Cormorant Garamond", "Noto Serif SC", "Songti SC", "SimSun", serif;
+    font-size: 30px; font-weight: 600; letter-spacing: 8px; text-indent: 8px;
+    color: #161616; margin: 0;
+  }
   .rt-tagline {
     font-family: "Cormorant Garamond", "Noto Serif SC", "Songti SC", "SimSun", serif;
     font-size: 20px; letter-spacing: 2px; color: #161616; margin: 10px 0 0; line-height: 1.5;
@@ -2654,7 +2661,7 @@ html.setup-open, html.setup-open body { overflow: hidden; }
 .lg-intro { text-align: center; max-width: 520px; }
 .lg-brand {
   font-family: "Cormorant Garamond", "Noto Serif SC", "Songti SC", "SimSun", serif;
-  font-size: 15px; letter-spacing: 6px; text-indent: 6px; color: #8A857C; margin: 0 0 8px;
+  font-size: 30px; font-weight: 600; letter-spacing: 8px; text-indent: 8px; color: #161616; margin: 0 0 8px;
 }
 .lg-tagline {
   font-family: "Cormorant Garamond", "Noto Serif SC", "Songti SC", "SimSun", serif;
@@ -2910,3 +2917,101 @@ html.setup-open, html.setup-open body { overflow: hidden; }
 @media (max-width: 640px) {
   .zone-deck { grid-template-columns: 1fr; max-width: 100%; }
 }
+
+
+/* ============================================================
+   五轮：角色卡只留「能力 + 姓名」
+   介绍句删掉后卡片会缩水，这里统一高度并让内容垂直居中，
+   避免一排高矮不一的矮卡片。
+   ============================================================ */
+.home-card {
+  min-height: 148px;
+  justify-content: center;
+}
+.home-card .hc-ability { margin-bottom: 2px; }
+/* 详情页只剩姓名：给按钮组留出呼吸间距 */
+.detail-info .detail-name { margin-bottom: 26px; }
+
+/* 顶栏状态块：空闲隐藏后不要留空隙 */
+.top-status { min-height: 0; }
+.top-status:has(#statusText:empty) { margin-left: auto; gap: 0; }
+
+/* 空对话：去掉头像，姓名 / 引导问题 / AI 声明之间拉开层次，
+   声明弱化到底部，不再和主体抢注意力 */
+.main-area.centered-empty .empty-state { padding: 20px 24px 10px; }
+.main-area.centered-empty .hero-avatar,
+.main-area.centered-empty .hero-mono { display: none; }
+.main-area.centered-empty .empty-state h2 {
+  font-size: 34px; letter-spacing: 8px; text-indent: 8px; margin: 0;
+}
+.main-area.centered-empty .suggestion-chips { margin-top: 46px; gap: 12px 14px; }
+.main-area.centered-empty .empty-note {
+  margin-top: 54px;
+  font-size: 11px;
+  letter-spacing: 0.6px;
+  opacity: 0.38;
+}
+/* 矮窗口（笔记本 13 寸 / 缩放 125%）收紧间距，否则声明会被输入框压到底下 */
+@media (max-height: 780px) {
+  .main-area.centered-empty .empty-state { padding: 8px 24px; }
+  .main-area.centered-empty .empty-state h2 {
+    font-size: 28px; letter-spacing: 6px; text-indent: 6px;
+  }
+  .main-area.centered-empty .suggestion-chips { margin-top: 26px; gap: 10px 12px; }
+  .main-area.centered-empty .empty-note { margin-top: 28px; }
+}
+
+/* 「创建人物」横跨整行，避免落单在第二行左侧像没加载完 */
+.home-card.create-card-entry {
+  grid-column: 1 / -1;
+  min-height: 76px;
+  flex-direction: row;
+}
+
+/* ============================================================
+   六轮：创建人物入口挪到标题行；设置层「官方配置」卡片
+   ============================================================ */
+.select-head {
+  position: relative;
+  width: 100%;
+  max-width: 1280px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.select-create {
+  position: absolute;
+  right: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  background: transparent;
+  border: 1px dashed #D8D2C2;
+  border-radius: 10px;
+  padding: 8px 14px;
+  font-family: inherit;
+  font-size: 12px;
+  letter-spacing: 1px;
+  color: #A8823C;
+  cursor: pointer;
+  transition: border-color 0.3s ease, color 0.3s ease;
+}
+.select-create:hover { border-color: #C9A961; color: #8A6A2C; }
+
+.setup-official { text-align: center; }
+.setup-official .setup-desc { margin: 10px 0 22px; }
+.setup-official .setup-actions { justify-content: center; }
+
+@media (max-width: 760px) {
+  .select-head { flex-direction: column; gap: 10px; }
+  .select-create { position: static; transform: none; }
+}
+
+/* 官方配置卡片：品牌字与内容一起居中 */
+.setup-card:has(.setup-official:not([hidden])) .setup-brand { text-align: center; }
+
+/* 登录/注册两个表单用 hidden 切换，但 .auth-form 的 display:flex 会覆盖 [hidden]，
+   导致登录和注册的输入框同时出现。这里把 hidden 重新压回不显示。 */
+.auth-form[hidden] { display: none !important; }
+
+/* 引用出处清单：一轮可能检索两批、几十条，限高滚动，别把消息撑成一面墙 */
+.cite-report-body { max-height: 260px; overflow-y: auto; }

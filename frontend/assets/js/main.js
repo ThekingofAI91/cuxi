@@ -35,7 +35,7 @@ console.log('[App] 首页就绪, 等待开始');
 
 fetch('/health').then(r => r.json()).then(d => {
   console.log('[Health]', d.message);
-  setStatus('idle', '就绪');
+  setStatus('idle', '');
 }).catch(() => setStatus('busy', '服务未连接'));
 
 applyTheme(themeFor(state.currentCharacter));

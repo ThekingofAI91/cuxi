@@ -94,7 +94,7 @@ function renderLegendSaves() {
   if (!list.length) {
     const empty = document.createElement('div');
     empty.className = 'lg-empty';
-    empty.innerHTML = '还没有进行中的故事。<br>新建一局，写下你想要的世界。';
+    empty.innerHTML = '还没有进行中的故事。';
     lgSaves.appendChild(empty);
     return;
   }
@@ -169,7 +169,7 @@ const LG_FIELD_NAME_BAD = /[\s"'`:{}\[\],，、]/;
 function _lgAddFieldRow(container, max, seed) {
   if (!container) return;
   if (container.querySelectorAll('.lg-sfield-row').length >= max) {
-    toast(`最多 ${max} 条（状态栏是给一眼扫的，太多就没人看了）`);
+    toast(`最多 ${max} 条`);
     return;
   }
   const row = document.createElement('div');
@@ -241,7 +241,7 @@ function _lgSetStyle(style) {
 function _lgAddNpcRow() {
   const rows = lgNpcs.querySelectorAll('.lg-npc-row');
   if (rows.length >= lgState.maxNpcs) {
-    toast(`配角最多 ${lgState.maxNpcs} 位（人太多每人的戏份会被摊薄）`);
+    toast(`配角最多 ${lgState.maxNpcs} 位`);
     return;
   }
   const row = document.createElement('div');
@@ -252,7 +252,7 @@ function _lgAddNpcRow() {
       <input class="lg-input lg-npc-role" type="text" maxlength="20" placeholder="身份（如：酒肆老板娘）" />
     </div>
     <textarea class="lg-textarea lg-npc-persona" maxlength="400"
-      placeholder="性格、口吻、与主角的关系、知道些什么。越具体，TA 越像个活人。"></textarea>
+      placeholder="性格、口吻、与主角的关系"></textarea>
     <button class="lg-npc-del" type="button">移除此配角</button>`;
   row.querySelector('.lg-npc-del').addEventListener('click', () => row.remove());
   lgNpcs.appendChild(row);

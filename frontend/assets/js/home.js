@@ -233,8 +233,6 @@ function homeCardHTML(c, i) {
   return `<div class="home-card" data-char-id="${escapeHtml(c.id)}" role="button" tabindex="0" aria-label="与 ${escapeHtml(c.name)} 对话">
       <div class="hc-ability">${escapeHtml(meta.ability)}</div>
       <div class="hc-name">${escapeHtml(c.name)}</div>
-      <div class="hc-tagline">${escapeHtml(c.tagline || '')}</div>
-      <div class="hc-review">${escapeHtml(meta.review)}</div>
     </div>`;
 }
 
@@ -243,20 +241,9 @@ function renderDeck() {
   const zone = state.homeZone;
   const list = (zone && zone !== 'all') ? all.filter(c => (c.zone || 'education') === zone) : all;
   state._homeList = list;
-  if (homeCount) homeCount.textContent = list.length + ' 位';
 
-  // 融合入口（'all'，即首页「促膝」卡）：全部角色一页展示，
-  // 用气质分组标签（问道=言必有据 / 会心=不设防）保留角色的气质区分，省掉一次分区跳转
-  let html = '';
-  if (!zone || zone === 'all') {
-    const edu = all.filter(c => (c.zone || 'education') === 'education');
-    const ent = all.filter(c => (c.zone || 'education') === 'entertainment');
-    if (edu.length) html += '<div class="deck-zone-label">问道 · 言必有据</div>' + edu.map((c) => homeCardHTML(c)).join('');
-    if (ent.length) html += '<div class="deck-zone-label">会心 · 不设防</div>' + ent.map((c) => homeCardHTML(c)).join('');
-  } else {
-    html = list.map((c) => homeCardHTML(c)).join('');
-  }
-  homeDeck.innerHTML = html;
+  // 不再按「问道 / 会心」分区，全部角色平铺一页
+  homeDeck.innerHTML = list.map((c) => homeCardHTML(c)).join('');
 
   homeDeck.querySelectorAll('.home-card:not(.create-card-entry):not(.rt-entry-card)').forEach((el, i) => {
     el.style.transitionDelay = (i * 70) + 'ms';
@@ -272,19 +259,10 @@ function renderDeck() {
     homeDeck.querySelectorAll('.home-card').forEach((el) => el.classList.add('is-in'));
   });
 
-  // 「创建人物」入口：融合入口（all）与娱乐区（自定义角色默认娱乐区）都追加在列表尾部。
-  // 注：「争鸣」是分区层第三张卡（玩法入口），不在角色列表里。
-  if (zone === 'entertainment' || !zone || zone === 'all') {
-    const createEl = document.createElement('div');
-    createEl.className = 'home-card create-card-entry';
-    createEl.dataset.charId = '__create__';
-    createEl.innerHTML = '<div class="hc-name">＋ 创建人物</div>';
-    createEl.addEventListener('click', openCreateModal);
-    createEl.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openCreateModal(); }
-    });
-    homeDeck.appendChild(createEl);
-    requestAnimationFrame(() => createEl.classList.add('is-in'));
+  // 「创建人物」不再占一张卡（会单独掉到第二排），改成标题行右侧的文字入口。
+  if (selectCreateBtn) {
+    const canCreate = (zone === 'entertainment' || !zone || zone === 'all');
+    selectCreateBtn.hidden = !canCreate;
   }
 }
 
@@ -303,12 +281,7 @@ function homeOpenDetail(id) {
   const c = (state._homeList || []).find(x => x.id === id);
   if (!c) return;
   state.homeSelectedId = id;
-  const meta = homeMeta(c);
-  if (detailAbility) detailAbility.textContent = meta.ability;
   if (detailName) detailName.textContent = c.name;
-  if (detailTagline) detailTagline.textContent = c.tagline || '';
-  if (detailReview) detailReview.textContent = meta.review;
-  if (detailDesc) detailDesc.textContent = c.description || '';
   const loc = c.location || FALLBACK_LOCATIONS[id];
   if (detailLoc) {
     detailLoc.innerHTML = loc ? ('<b>' + escapeHtml(loc.name || '') + '</b>' + escapeHtml(loc.note || '')) : '';

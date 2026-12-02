@@ -51,7 +51,7 @@ function toggleRtChip(id) {
     rtState.selected.delete(id);
   } else {
     if (rtState.selected.size >= RT_MAX) {
-      toast(`最多只能选择 ${RT_MAX} 位与会者（人太多会削弱交锋感）`);
+      toast(`最多 ${RT_MAX} 位与会者`);
       return;
     }
     rtState.selected.add(id);
@@ -403,7 +403,7 @@ function _rtAskShow(request, error = '') {
     const title = document.getElementById('rtAskTitle');
     if (title) title.textContent = candidates.length ? '请缨已齐，你想先听谁？' : '本轮无人请缨';
     const hint = document.getElementById('rtAskHint');
-    if (hint) hint.textContent = candidates.length ? '阅读后点将，或结束讨论。不会自动选择。' : '可查看各位的回执，再点击结束讨论。';
+    if (hint) hint.textContent = candidates.length ? '阅读后点将，或结束讨论。' : '可查看各位的回执，再点击结束讨论。';
     const errorEl = document.getElementById('rtAskError');
     if (errorEl) { errorEl.textContent = error; errorEl.hidden = !error; }
     if (rtAskCancel) rtAskCancel.disabled = false;
@@ -955,7 +955,7 @@ function _rtRenderSummary(d) {
     });
     html += '<button class="rt-stand-btn rt-stand-nobody" type="button" data-idx="-1">按情境选择</button>';
     html += '</div>';
-    html += '<p class="rt-stand-note" id="rtStandNote">可以保留分歧，也可以按情境取舍。</p>';
+    html += '<p class="rt-stand-note" id="rtStandNote"></p>';
     html += '</div>';
   }
 
@@ -970,11 +970,7 @@ function _rtRenderSummary(d) {
       const note = rtSummary.querySelector('#rtStandNote');
       const idx = parseInt(btn.dataset.idx, 10);
       const picked = idx >= 0 ? (positions[idx] || {}).name : '';
-      if (note) {
-        note.textContent = picked
-          ? `你选了 ${picked} 这一边。这个判断只在你这里。`
-          : '你会结合具体情境选择观点。这个判断只在你这里。';
-      }
+      if (note) note.textContent = picked ? `你选了 ${picked}` : '';
     });
   });
   rtSummary.scrollIntoView({ behavior: 'smooth', block: 'start' });

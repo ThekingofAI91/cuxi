@@ -6,11 +6,8 @@ function updateEmptyState() {
   if (heroAvatar) heroAvatar.textContent = nameMark(char?.name);
   if (heroMono) heroMono.textContent = nameMark(char?.name);
   if (heroName) heroName.textContent = char?.name || '对话';
-  if (heroDesc) heroDesc.textContent = char?.description || '';
-  if (heroGreet) heroGreet.textContent = char?.tagline || '与历史伟人对谈，在对话中照见自己。';
   if (topAvatar) topAvatar.textContent = nameMark(char?.name);
   if (topName) topName.textContent = char?.name || '';
-  if (topDesc) topDesc.textContent = char?.description || '';
   if (charHint) charHint.textContent = `当前与「${char?.name || ''}」对话`;
   renderSuggestions();
 }

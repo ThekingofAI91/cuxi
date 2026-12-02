@@ -574,3 +574,35 @@ body[data-theme='paper'] .suggestion-chip:hover {
 body[data-theme='paper'] ::selection { background: rgba(169, 58, 43, 0.22); color: inherit; }
 body[data-theme='paper'] .input-box textarea,
 body[data-theme='paper'] .input-inner textarea { caret-color: var(--red) !important; }
+
+
+/* ============================================================
+   四轮：输入区聚焦不再出现金色描边
+   老大的原话是「点了对话框之后金色的线条就凸显出来了，非常难看」。
+   两层金线：.input-box 的 border+box-shadow，以及全局 textarea:focus-visible 的 outline。
+   这里把两层的聚焦态都压回未聚焦时的样子，只保留光标色。
+   ============================================================ */
+body[data-theme='original'] .input-box:focus-within,
+body[data-theme='original'] .input-inner:focus-within {
+  border-color: rgba(255, 255, 255, 0.08) !important;
+  box-shadow:
+    0 2px 6px rgba(0, 0, 0, 0.35),
+    0 22px 48px -22px rgba(0, 0, 0, 0.65) !important;
+}
+body .input-box textarea:focus,
+body .input-box textarea:focus-visible,
+body .input-inner textarea:focus,
+body .input-inner textarea:focus-visible,
+body .input-area textarea:focus,
+body .input-area textarea:focus-visible {
+  outline: none !important;
+  box-shadow: none !important;
+  border: none !important;
+}
+
+/* 登录框聚焦不再画金色 outline，只保留边框微亮 */
+body .auth-input:focus,
+body .auth-input:focus-visible {
+  outline: none !important;
+  box-shadow: none !important;
+}

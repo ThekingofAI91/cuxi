@@ -91,7 +91,7 @@ async function submitCreate() {
     return;
   }
   cfCreateBtn.disabled = true;
-  setCreateStatus('正在创建角色并构建知识库（首次检索需建索引，请稍候）…', '');
+  setCreateStatus('正在创建角色…', '');
   try {
     const resp = await fetch('/persona/characters/create', {
       method: 'POST',
@@ -145,6 +145,7 @@ async function deleteCustomCharacter(id, name) {
 }
 
 if (createCharBtn) createCharBtn.addEventListener('click', openCreateModal);
+if (selectCreateBtn) selectCreateBtn.addEventListener('click', openCreateModal);
 if (cfCloseBtn) cfCloseBtn.addEventListener('click', closeCreateModal);
 if (createModal) {
   createModal.addEventListener('click', (e) => { if (e.target === createModal) closeCreateModal(); });

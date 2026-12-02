@@ -56,12 +56,9 @@ const charCards = document.getElementById('charCards');
 const topbarPersona = document.getElementById('topbarPersona');
 const topAvatar = document.getElementById('topAvatar');
 const topName = document.getElementById('topName');
-const topDesc = document.getElementById('topDesc');
 const heroAvatar = document.getElementById('heroAvatar');
 const heroMono = document.getElementById('heroMono');
 const heroName = document.getElementById('heroName');
-const heroDesc = document.getElementById('heroDesc');
-const heroGreet = document.getElementById('heroGreet');
 const suggestionChips = document.getElementById('suggestionChips');
 const charHint = document.getElementById('charHint');
 const sidebar = document.getElementById('sidebar');
@@ -71,7 +68,7 @@ const statusDot = document.getElementById('statusDot');
 const statusText = document.getElementById('statusText');
 const homeView = document.getElementById('homeView');
 const homeZone = document.getElementById('homeZone');
-const homeCount = document.getElementById('homeCount');
+const selectCreateBtn = document.getElementById('selectCreateBtn');
 const homeIntro = document.getElementById('homeIntro');
 const homeSelect = document.getElementById('homeSelect');
 const homeDetail = document.getElementById('homeDetail');
@@ -79,11 +76,7 @@ const homeDeck = document.getElementById('homeDeck');
 const introCtaBtn = document.getElementById('introCtaBtn');
 const detailBg = document.getElementById('detailBg');
 const detailBackBtn = document.getElementById('detailBackBtn');
-const detailAbility = document.getElementById('detailAbility');
 const detailName = document.getElementById('detailName');
-const detailTagline = document.getElementById('detailTagline');
-const detailReview = document.getElementById('detailReview');
-const detailDesc = document.getElementById('detailDesc');
 const detailLoc = document.getElementById('detailLoc');
 const detailEnterBtn = document.getElementById('detailEnterBtn');
 const selectBackHomeBtn = document.getElementById('selectBackHomeBtn');
@@ -168,15 +161,11 @@ function applyTheme(theme) {
     const bg = { original: '#161619', paper: '#EFE9DC', noir: '#181514', street: '#16181a', live: '#15171b' }[theme] || '#161619';
     themeColorMeta.content = bg;
   }
-  const hint = document.getElementById('inputHint');
-  if (hint) {
-    hint.textContent = (theme === 'street' || theme === 'live') ? '对话基于公开言论生成' : '原著检索 · 引用可查';
-  }
 }
 
 const FALLBACK_CHARACTERS = [
-  { id: 'jung', name: '卡尔·荣格', avatar: '', description: '梦里乾坤，荣格解魂', tagline: '梦见老宅别乱猜，荣格开口梦全开。' },
-  { id: 'adler', name: '阿尔弗雷德·阿德勒', avatar: '', description: '爱里迷路，阿德勒指路', tagline: '情场失意别发怵，阿德勒一聊心里有数。' },
+  { id: 'jung', name: '卡尔·荣格', avatar: '', ability: '解梦师', review: '把梦当作信使，陪你在潜意识里照见自己。' },
+  { id: 'adler', name: '阿尔弗雷德·阿德勒', avatar: '', ability: '恋爱顾问', review: '把爱看作合作，把自卑变成起点。' },
 ];
 
 // ============================================================

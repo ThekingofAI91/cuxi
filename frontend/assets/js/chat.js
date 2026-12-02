@@ -64,19 +64,20 @@ function renderMessages() {
           </div>
         </div>`;
     } else if (msg.type === 'assistant') {
-      const agents = msg.extra?.agents || [];
-      const badges = agents.length ? agents.map(a =>
-        `<span class="agent-badge">${escapeHtml(String(a).replace(/_agent$/, ''))}</span>`
-      ).join('') : '';
+      // 内部代理名（chat / retrieval …）是实现细节，不再展示
       const icon = getAssistantIcon();
       const graphTag = msg.extra?.graph_used
         ? '<span class="agent-badge kg-badge" title="本轮回答由 AI 自主调用知识图谱增强生成">已调用知识图谱</span>' : '';
       const recoveredTag = msg.extra?.recovered
         ? '<span class="recovered-tag">刷新后恢复</span>' : '';
-      // 引用核查报告：元信息，默认折叠。仅当正文真的引用了资料（含 [n] 角标）
-      // 时才出现——寒暄类回答正文不含角标，因此不会再看到那张引用可信度评分表。
-      const citeReport = (msg.extra?.citations && /\[\d{1,2}\]/.test(msg.content || ''))
-        ? `<details class="cite-report"><summary>引用出处</summary><div class="cite-report-body">${escapeHtml(msg.extra.citations)}</div></details>`
+      // 引用出处：本轮注入的资料清单，默认折叠。
+      // 判据只看后端有没有发 citations，不再看正文有没有 [n]——模型经常整篇不标角标
+      // （纯推理型回答尤其如此），旧判据会让整块出处无声消失，看起来像"知识库没被用"。
+      // 寒暄轮走轻量检索、没有资料注入，后端不发 citations，所以不会冒出无关出处。
+      const citeText = (msg.extra?.citations || '').trim();
+      const citeCount = citeText ? citeText.split('\n').filter((l) => l.trim()).length : 0;
+      const citeReport = citeCount
+        ? `<details class="cite-report"><summary>引用出处 · 本轮 ${citeCount} 条</summary><div class="cite-report-body">${escapeHtml(citeText)}</div></details>`
         : '';
       // 多版本回答（重新生成产生的候选）：可在版本间来回切换
       const variants = (msg.extra?.variants && msg.extra.variants.length > 1) ? msg.extra.variants : null;
@@ -99,7 +100,7 @@ function renderMessages() {
             <div class="message-content">
               <div class="md-body">${renderMarkdownLite(isImmersiveTheme() ? stripMetaSections(msg.content) : msg.content, msg.extra?.doc_map)}</div>
               ${citeReport}
-              ${(badges || graphTag) ? `<div class="agent-badges">${badges}${graphTag}</div>` : ''}${recoveredTag}
+              ${graphTag ? `<div class="agent-badges">${graphTag}</div>` : ''}${recoveredTag}
               ${actions}${variantBar}
               <div class="message-ts"><span class="ai-tag" title="本条内容由人工智能生成（AI-generated content）">AI 生成</span>${formatTime()}</div>
             </div>
@@ -215,7 +216,7 @@ async function sendQuery(query, opts = {}) {
   const waitTimer = setInterval(() => {
     if (state._gotToken || !state.isLoading) return;
     const secs = Math.max(1, Math.round((Date.now() - state._reqStart) / 1000));
-    updateThinkingText(`正在检索资料与思考中（已等待 ${secs} 秒，请勿刷新页面）…`);
+    updateThinkingText(`思考中 ${secs}s`);
   }, 15000);
   renderMessages();
 
@@ -350,11 +351,17 @@ async function sendQuery(query, opts = {}) {
   if (leftoverBubble) leftoverBubble.remove();
   sendBtn.disabled = !queryInput.value.trim();
   autoResize(queryInput);
-  setStatus('idle', '就绪');
+  setStatus('idle', '');
 }
 
 function setStatus(mode, text) {
   statusDot.classList.toggle('busy', mode === 'busy');
+  // 空闲且无文案时整块隐藏，顶栏只留「反馈」
+  if (!text) {
+    statusDot.style.display = 'none';
+  } else {
+    statusDot.style.display = '';
+  }
   statusText.textContent = text;
 }
 
