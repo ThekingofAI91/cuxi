@@ -1,17 +1,21 @@
-"""争鸣质量评测（收获卡 v0）。
+"""争鸣质量评测（收获卡 v0 + 满分范文对照）。
 
-跑 N 场真实圆桌会议，把发言记录和纪要交给判官，按「玩家收获卡」打分：
-  addressed  困惑被正面回答了吗        0/1
-  paths      给出至少两条不同的路径    0/1
-  grounded   关键说法有本人依据        0/1
-  takeaway   能一句话复述 + 知道怎么做 0/1
-每项必须引用会议里的原话作依据，引不上按 0 分计。
+跑 N 场真实圆桌会议，收集发言与纪要，然后可选地打两种分：
+- 收获卡（四问 0/1，合计 0-4）：困惑被正面回答 / 至少两条路径 / 说法有本人依据 / 能一句话带走
+- 对照分（0-10）：把一篇满分范文当尺子，按同一标准给会议打分
 
-用法：先起服务，再 `.venv/Scripts/python.exe tests/eval_roundtable.py`
+开关：--no-judge 只收集会议记录不打分；--from-json 对已保存的记录重新打分。
 结果写到 output/roundtable_eval_v0.json（实验期，暂不入 tests/ 基线）。
+
+用法：
+  .venv/Scripts/python.exe tests/eval_roundtable.py
+  .venv/Scripts/python.exe tests/eval_roundtable.py --no-judge
+  .venv/Scripts/python.exe tests/eval_roundtable.py --from-json output/roundtable_eval_v0.json \
+      --reference output/reference_damaige_love6.txt
 """
 from __future__ import annotations
 
+import argparse
 import asyncio
 import json
 import sys
@@ -22,11 +26,12 @@ import httpx
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from src.core.llm_json import extract_json  # noqa: E402
+from tests.roundtable_judge import calibrated, harvest_card  # noqa: E402
 from tests.eval_rag import get_judge_fallback_llm, get_judge_llm  # noqa: E402
 
 BASE = "http://127.0.0.1:8000"
 RESULT_PATH = Path(__file__).resolve().parents[1] / "output" / "roundtable_eval_v0.json"
+DEFAULT_REFERENCE = Path(__file__).resolve().parents[1] / "output" / "reference_damaige_love6.txt"
 
 # 每场会议 = 一道「带着困惑来的议题」+ 两名角色。困惑要具体，不要议论题。
 MEETINGS = [
@@ -43,27 +48,6 @@ MEETINGS = [
         "rounds": 3,
     },
 ]
-
-JUDGE_PROMPT = """你扮演一位带着困惑来旁听这场对话的玩家。读完全部发言和主持人的收尾纪要后，回答四个问题。
-
-【议题】{topic}
-【玩家的困惑】{confusion}
-【发言记录（按顺序）】
-{transcript}
-【主持人纪要】
-{summary}
-
-四个问题，每项 0 或 1，并且每项都要从上面的发言或纪要里逐字引用一句话作依据；引不出原话就按 0 计：
-1. addressed：玩家的困惑被正面回答了吗？直接回应议题、没有绕开 = 1。
-2. paths：给出了至少两条**不同**的路径或条件化建议（比如「如果你是…那么…」）= 1。
-3. grounded：关键说法有本人原著或亲身经历的依据，不是空泛的鸡汤 = 1。
-4. takeaway：能用一句话说出结论（写进 one_line），并且玩家知道自己接下来该做什么（写进 action）= 1。
-
-另外指出这场会最差的一次发言（引用原话并说明为什么差），写进 worst。
-只输出 JSON，不要解释：
-{{"addressed": 0, "paths": 0, "grounded": 0, "takeaway": 0, "total": 0,
- "evidence": {{"addressed_quote": "", "paths_quote": "", "grounded_quote": ""}},
- "one_line": "", "action": "", "worst": "", "note": ""}}"""
 
 
 def wait_ready(timeout: float = 90.0) -> None:
@@ -125,43 +109,47 @@ def run_meeting(cfg: dict) -> dict:
             "summary": summary, "error": error}
 
 
-async def judge(meeting: dict, llm, fallback) -> dict:
-    transcript = "\n".join(
-        f"[{t['name']} | 第 {t['round']} 轮] {t['content']}" for t in meeting["turns"]
-    )
-    summary = json.dumps(meeting["summary"], ensure_ascii=False) if meeting["summary"] else "（无）"
-    prompt = JUDGE_PROMPT.format(topic=meeting["topic"], confusion=meeting["confusion"],
-                                 transcript=transcript, summary=summary)
-    try:
-        resp = await llm.ainvoke(prompt)
-        obj = extract_json(getattr(resp, "content", "")) or {}
-    except Exception as e:
-        print(f"[eval] 判官失败: {e}")
-        obj = {}
-    if not obj and fallback is not None:
-        try:
-            resp = await fallback.ainvoke(prompt)
-            obj = extract_json(getattr(resp, "content", "")) or {}
-        except Exception as e:
-            print(f"[eval] 备用判官也失败: {e}")
-    return obj
-
-
 async def main() -> int:
-    wait_ready()
-    llm, fallback = get_judge_llm(), get_judge_fallback_llm()
-    results = []
-    for i, cfg in enumerate(MEETINGS, 1):
-        print(f"\n===== 会议 {i}/{len(MEETINGS)}：{cfg['topic'][:24]} =====")
-        meeting = run_meeting(cfg)
-        score = await judge(meeting, llm, fallback)
-        print(f"[eval] 收获卡: {json.dumps(score, ensure_ascii=False)[:400]}")
-        results.append({**meeting, "harvest": score})
-        await asyncio.sleep(5)
+    ap = argparse.ArgumentParser(description="圆桌质量评测")
+    ap.add_argument("--no-judge", action="store_true", help="只收集会议记录，不打分")
+    ap.add_argument("--reference", type=str, default="", help="满分范文文本路径（触发 0-10 对照分）")
+    ap.add_argument("--from-json", type=str, default="", help="跳过跑会，对已保存的记录重新打分")
+    ap.add_argument("--out", type=str, default=str(RESULT_PATH))
+    args = ap.parse_args()
+
+    results: list[dict] = []
+    if args.from_json:
+        results = json.loads(Path(args.from_json).read_text(encoding="utf-8"))
+        print(f"[eval] 载入 {len(results)} 场已保存的会议")
+    else:
+        wait_ready()
+        for i, cfg in enumerate(MEETINGS, 1):
+            print(f"\n===== 会议 {i}/{len(MEETINGS)}：{cfg['topic'][:24]} =====")
+            results.append(run_meeting(cfg))
+            await asyncio.sleep(5)
+
+    if not args.no_judge:
+        llm, fallback = get_judge_llm(), get_judge_fallback_llm()
+        reference_text = ""
+        if args.reference:
+            reference_text = Path(args.reference).read_text(encoding="utf-8")
+        for i, meeting in enumerate(results, 1):
+            card = await harvest_card(meeting, llm, fallback)
+            meeting["harvest"] = card
+            line = " / ".join(f"{k}={card.get(k)}" for k in ("addressed", "paths", "grounded", "takeaway"))
+            print(f"[eval] 会议 {i} 收获卡: {line}  total={card.get('total')}")
+            if reference_text:
+                cal = await calibrated(meeting, reference_text, llm, fallback,
+                                       reference_note="Michael 大麦哥《关于爱情想明白了的六件事》")
+                meeting["calibrated"] = cal
+                print(f"[eval] 会议 {i} 对照分: {cal.get('score')}  维度={cal.get('dimensions')}")
+            await asyncio.sleep(4)
+
     total = sum(int((r.get("harvest") or {}).get("total") or 0) for r in results)
     print(f"\n[eval] 收获分合计 {total}/{4 * len(results)}")
-    RESULT_PATH.write_text(json.dumps(results, ensure_ascii=False, indent=2), encoding="utf-8")
-    print(f"[eval] 已写入 {RESULT_PATH}")
+    out = Path(args.out)
+    out.write_text(json.dumps(results, ensure_ascii=False, indent=2), encoding="utf-8")
+    print(f"[eval] 已写入 {out}")
     return 0
 
 
