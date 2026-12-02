@@ -676,5 +676,6 @@ document.getElementById('menuBtn').addEventListener('click', openSidebar);
 sidebarMask.addEventListener('click', closeSidebar);
 // 历史注记：这里曾有一行 querySelector('.brand').addEventListener——.brand 元素在某次
 // 改版中被移除后，null.addEventListener 在脚本加载时抛 TypeError，导致其后所有绑定
-// （含"返回首页"）从未执行。死绑定已删，勿再引用不存在的 .brand。
-document.getElementById('backHomeBtn').addEventListener('click', showHome);
+// （含返回按钮）从未执行。死绑定已删，勿再引用不存在的 .brand。
+// 返回的是「选择对话者」列表，不是首页分区卡：对话是从 select 往下钻的，上一级是 select。
+document.getElementById('backHomeBtn').addEventListener('click', backToSelect);

@@ -401,6 +401,18 @@ function showHome() {
   closeSidebar();
 }
 
+// 从对话退回「选择对话者」这一屏，而不是退回首页那三张卡。
+// 聊天是在 select 阶段往下钻的（select → detail → chat），上一层就是 select；
+// 回 zone 等于连跳两级，用户还得再点一次才能换人。zone 仍可从 select 的「返回」到达。
+function backToSelect() {
+  state.view = 'home';
+  state.homeStarted = true;
+  homeView.classList.remove('hidden');
+  renderDeck();
+  homeStage('select');
+  closeSidebar();
+}
+
 function enterChat(charId) {
   state.view = 'chat';
   homeView.classList.add('hidden');
