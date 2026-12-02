@@ -18,7 +18,8 @@
   payload），广播信息写共享 state（"上轮选了谁、为什么"）。单个角色投标失败记入
   `intent_errors` 并展示失败回执，不拖垮其余投标。
 - **speaker 是子智能体**：每位与会者开口前由**代码强制**跑一遍全管线强检索（与一对一
-  `retrieve_documents(strong=True)` 同一份实现），只查自己的语料库、不经模型自持的工具，
+  `retrieve_documents(strong=True)` 同一份实现），只查自己的语料库；之后把「要不要补查」
+  交回模型——给它一个 `search_own_corpus` 工具，最多补两次，查的仍是自己的库。
   再逐 token 流式。所有与会者**共用同一个 speaker 节点**，靠状态里的 `pending_speaker`
   区分身份；因此"子智能体之间没有边"是结构性成立的，不靠约定。
 - **开场轮是本场唯一的排班**（零 LLM）：先按名单各陈述一次亮明立场，之后才进主持人决策
@@ -77,6 +78,9 @@ from typing import Annotated, AsyncIterator, TypedDict
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, Overwrite, Send, interrupt
+from langchain_core.messages import AIMessage, ToolMessage
+from langchain_core.tools import StructuredTool
+from pydantic import BaseModel, Field
 
 try:  # 导入位置在 langgraph 版本间搬过家
     from langgraph.config import get_stream_writer
@@ -84,7 +88,7 @@ except Exception:  # pragma: no cover
     from langgraph.utils.config import get_stream_writer  # type: ignore
 
 from src.core.config import settings
-from src.core.llm import ainvoke_nonempty, astream_nonempty, get_chat_llm
+from src.core.llm import ainvoke_nonempty, get_chat_llm
 from framework.chat_agent import retrieve_documents
 from framework.roundtable_intents import (
     IntentValidationError, normalize_transcript, request_validated_intent, validate_intent,
@@ -366,6 +370,33 @@ async def _retrieve_for_speaker(collection_name: str, query: str) -> str:
             seen.add(text)
             parts.append(text)
     return "\n\n".join(parts)
+
+
+class _SpeakerSearchArgs(BaseModel):
+    query: str = Field(description="完整问句，写清要补查什么")
+
+
+def build_speaker_tool(character) -> StructuredTool:
+    """发言者可自行调用的补查工具。
+
+    第一轮检索由代码在拼提示词时强制完成（保证每次开口都有据）；这个工具只负责
+    「资料不够时再查一次」，查的仍然是这位角色自己的语料库。
+    """
+
+    async def _search(query: str) -> str:
+        text = await _retrieve_for_speaker(character.chroma_collection, query)
+        return text or "（没有检索到新的资料，请基于已有资料发言）"
+
+    return StructuredTool.from_function(
+        coroutine=_search,
+        name="search_own_corpus",
+        description=(
+            "再查一次你自己的原著资料库。开会前已自动查过一轮议题；"
+            "只有当你发现现有资料不足以支撑某个具体论断、或要引用某段原话时，才用它补查。"
+            "用完整问句写清要找什么，不要堆关键词。"
+        ),
+        args_schema=_SpeakerSearchArgs,
+    )
 
 
 def _format_debate_so_far(transcript: list[dict], exclude_id: str | None = None) -> str:
@@ -790,30 +821,59 @@ def _fallback_positions(transcript: list[dict]) -> list[dict]:
 # ============================================================
 # 流式 LLM 调用：429/限流指数退避重试
 # ============================================================
-async def _stream_llm_with_retry(messages, label: str = "", max_retries: int = 2):
-    """流式调用 LLM，逐 token 产出；对 429/限流错误在**未产出任何 token** 时退避重试。
+# 发言阶段最多允许补查几次。首查由代码强制完成，这里只管「资料不够再查」。
+_SPEAKER_TOOL_ROUNDS = 2
 
-    已在中途产出部分内容后失败，则放弃重试（避免重复内容），由调用方兜底。
+
+async def _stream_speaker_round(target, messages, write, cid: str, max_retries: int = 2):
+    """跑一轮流式发言，边吐 token 边收集工具调用。
+
+    与 `_stream_llm_with_retry` 的区别：这一版会返回模型请求的补查工具，
+    并且只在「还没向外吐过任何字」时重试，避免玩家看到重复内容。
     """
-    attempts = 0
-    while True:
-        llm = get_chat_llm(temperature=0.85, max_tokens=_SPEECH_MAX_TOKENS)
-        got = ""
+    for attempt in range(max_retries + 1):
+        texts: list[str] = []
+        pending: dict = {}
+        failed = False
         try:
-            async for tok in astream_nonempty(llm, messages):
-                if tok:
-                    got += tok
-                    yield tok
-            return
+            async for chunk in target.astream(messages):
+                for tc in getattr(chunk, "tool_call_chunks", None) or []:
+                    idx = tc.get("index", 0)
+                    slot = pending.setdefault(idx, {"id": "", "name": "", "args": ""})
+                    if tc.get("id"):
+                        slot["id"] = tc["id"]
+                    if tc.get("name"):
+                        slot["name"] = tc["name"]
+                    if tc.get("args"):
+                        slot["args"] += tc["args"]
+                text = getattr(chunk, "content", None)
+                if text:
+                    texts.append(text)
+                    write({"type": "token", "character_id": cid, "content": text})
         except Exception as e:
-            attempts += 1
             err = str(e)
             is_quota = "429" in err or "rpm" in err.lower() or "quota" in err.lower()
-            if is_quota and attempts <= max_retries and not got:
-                await asyncio.sleep(2 * attempts)  # 2s / 4s 指数退避
+            if is_quota and attempt < max_retries and not texts:
+                await asyncio.sleep(2 * (attempt + 1))
                 continue
-            print(f"[Roundtable] 发言流式失败 {label}（attempts={attempts}）: {e}")
-            return
+            print(f"[Roundtable] 发言流式失败（attempts={attempt + 1}）: {e}")
+            failed = True
+
+        calls = []
+        for idx in sorted(pending):
+            slot = pending[idx]
+            if not slot["name"]:
+                continue
+            try:
+                args = json.loads(slot["args"] or "{}")
+            except json.JSONDecodeError:
+                args = {}
+            calls.append({"id": slot["id"] or f"call_{idx}", "name": slot["name"], "args": args})
+
+        if not texts and not calls and not failed and attempt < max_retries:
+            continue
+        return "".join(texts), calls
+    return "", []
 
 
 # ============================================================
@@ -1147,11 +1207,27 @@ async def speaker_node(state: RoundtableState) -> dict:
     label = f"{ch.id} {'开场' if is_opening else f'交锋{rnd}'}"
     _prompt_chars = _messages_chars(messages)
     _t_speech = time.perf_counter()
-    async for tok in _stream_llm_with_retry(messages, label=label):
-        if not tok:
-            continue
-        full += tok
-        write({"type": "token", "character_id": ch.id, "content": tok})
+    # 首查已在 build_speaker_messages 里强制完成；这里把「要不要再查」交回模型，
+    # 和一对一同一套做法：给它一个工具，自己决定还要不要补。
+    tool = build_speaker_tool(ch)
+    base_llm = get_chat_llm(temperature=0.85, max_tokens=_SPEECH_MAX_TOKENS)
+    llm_with_tools = base_llm.bind_tools([tool])
+    extra_rounds = 0
+    for round_idx in range(_SPEAKER_TOOL_ROUNDS + 1):
+        target = llm_with_tools if round_idx < _SPEAKER_TOOL_ROUNDS else base_llm
+        text, calls = await _stream_speaker_round(target, messages, write, ch.id)
+        full += text
+        if not calls:
+            break
+        messages.append(AIMessage(content=text, tool_calls=calls))
+        for call in calls:
+            if str(call.get("name")) != tool.name:
+                result = "（没有这个工具）"
+            else:
+                result = await tool.ainvoke(call.get("args") or {})
+            messages.append(ToolMessage(content=str(result), tool_call_id=call["id"]))
+        extra_rounds += 1
+        print(f"[Roundtable] {ch.name} 补查资料（第 {extra_rounds} 次）")
     _speech_ms = (time.perf_counter() - _t_speech) * 1000
 
     if not full:
@@ -1177,7 +1253,7 @@ async def speaker_node(state: RoundtableState) -> dict:
             "round": rnd,
         }],
         "ledger": ledger,
-        "llm_calls": int(state.get("llm_calls") or 0) + 1,
+        "llm_calls": int(state.get("llm_calls") or 0) + 1 + extra_rounds,
         "pending_speaker": "",
         "timings": _merge_timings(state.get("timings"), speaker_ms=_speech_ms),
         "prompt_chars": int(state.get("prompt_chars") or 0) + _prompt_chars,

@@ -1,13 +1,16 @@
 """
-圆桌发言者的检索契约（优化一百一十三）。
+圆桌发言者的检索契约。
 
-一句话契约：**检索由代码在发言前强制触发，固定走全管线强检索（strong=True），
-只查这位发言者自己的语料库**——没有模型自持的工具，也不给模型"选不选、选多深"的机会。
+一句话契约：**首查由代码在发言前强制触发，固定走全管线强检索（strong=True），
+只查这位发言者自己的语料库**；之后模型可以自己决定要不要补查（search_own_corpus），
+补查同样只查自己的库。
 
-本文件只钉这一条契约：把统一检索 `retrieve_documents` 换成 spy，断言
-`_retrieve_for_speaker` 必须以 strong=True + 本发言者的 collection 去调它。
-不打桩图、不碰 ChromaDB。
+本文件钉两件事：`_retrieve_for_speaker` 必须以 strong=True + 本发言者的 collection
+去调统一检索；补查工具也必须落到同一个 collection。不打桩图、不碰 ChromaDB。
 """
+
+import asyncio
+from types import SimpleNamespace
 
 import pytest
 
@@ -62,3 +65,33 @@ async def test_retrieval_empty_when_no_hits(monkeypatch):
     monkeypatch.setattr(rt, "retrieve_documents", _spy)
 
     assert await rt._retrieve_for_speaker("col", "q") == ""
+
+
+def test_speaker_tool_searches_own_collection(monkeypatch):
+    """补查工具只能查这位角色自己的库，且把命中拼成文本返回。"""
+    captured: dict = {}
+
+    async def _spy(query, history=None, strong=True, collection_name=None):
+        captured.update(query=query, strong=strong, collection_name=collection_name)
+        return [_Doc("甲段"), _Doc("乙段")], False, ""
+
+    monkeypatch.setattr(rt, "retrieve_documents", _spy)
+    tool = rt.build_speaker_tool(SimpleNamespace(chroma_collection="persona_jung"))
+    out = asyncio.run(tool.ainvoke({"query": "我如何看待阴影的整合"}))
+
+    assert captured["collection_name"] == "persona_jung"
+    assert captured["strong"] is True
+    assert captured["query"] == "我如何看待阴影的整合"
+    assert out == "甲段\n\n乙段"
+
+
+def test_speaker_tool_says_so_when_nothing_found(monkeypatch):
+    """补查没命中时给一句明确回话，别把空字符串丢给模型。"""
+
+    async def _spy(query, history=None, strong=True, collection_name=None):
+        return [], False, ""
+
+    monkeypatch.setattr(rt, "retrieve_documents", _spy)
+    tool = rt.build_speaker_tool(SimpleNamespace(chroma_collection="persona_jung"))
+
+    assert "没有检索到新的资料" in asyncio.run(tool.ainvoke({"query": "随便问问"}))

@@ -71,6 +71,10 @@ class ScriptedLLM:
         self.kind = kind
         self.st = st
 
+    def bind_tools(self, tools, **kwargs):
+        # 生产里发言节点会 bind 一个补查工具；打桩模型不做工具调用，原样返回
+        return self
+
     async def ainvoke(self, messages):
         self.st.calls.append(self.kind)
         if self.kind == "bid":
@@ -115,15 +119,8 @@ def _install(monkeypatch, st, *, quota=2, max_calls=None, summary_enabled=True):
     async def _ainvoke(llm, messages, attempts=1, fallback_llm=None):
         return await llm.ainvoke(messages)
 
-    async def _astream(llm, messages, attempts=3, ttft_timeout=None):
-        # 真实 astream_nonempty 对外产出的是**字符串**，不是 AIMessageChunk；
-        # 打桩必须照这个口径来，否则调用方 str 拼接会静默失败、退化成占位文本。
-        async for chunk in llm.astream(messages):
-            yield getattr(chunk, "content", chunk)
-
     monkeypatch.setattr(rt, "get_chat_llm", _factory)
     monkeypatch.setattr(rt, "ainvoke_nonempty", _ainvoke)
-    monkeypatch.setattr(rt, "astream_nonempty", _astream)
     monkeypatch.setattr(rt, "ROUNDTABLE_SPEAKER_PAUSE", 0)
     monkeypatch.setattr(rt, "build_character_prompt",
                         lambda character, query=None, **kw: f"你是{character.name}。")
