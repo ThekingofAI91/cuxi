@@ -75,14 +75,30 @@ def _guard_write(request: Request) -> None:
 
 def _status_payload() -> dict:
     cfg = runtime_config.resolve(settings)
+    configured = bool(cfg["api_key"])
+    if configured:
+        # 已配置（生产环境走服务端 .env）：对外只说「官方配置」。
+        # 不回传 base_url / model / Key 片段——这些都属于运维细节，
+        # 让前端根本拿不到，F12 里也翻不出来。
+        return {
+            "configured": True,
+            "official": True,
+            "base_url": "",
+            "model": "",
+            "fallback_model": "",
+            "api_key_masked": "",
+            "source": cfg["source"],  # user / env / none
+            "presets": PRESETS,
+        }
     return {
-        "configured": bool(cfg["api_key"]),
+        "configured": False,
+        "official": False,
         "base_url": cfg["base_url"],
         "model": cfg["model"],
         "fallback_model": cfg["fallback_model"],
-        # 绝不回传明文 Key：只给脱敏串，让用户确认「填的是哪一把」
+        # 未配置时不会有 Key，脱敏串留空即可
         "api_key_masked": runtime_config.mask(cfg["api_key"]),
-        "source": cfg["source"],  # user / env / none
+        "source": cfg["source"],
         "presets": PRESETS,
     }
 

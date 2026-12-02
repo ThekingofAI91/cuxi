@@ -22,12 +22,20 @@
   const saveBtn = document.getElementById('setupSaveBtn');
   const keyToggle = document.getElementById('setupKeyToggle');
   const setupBtn = document.getElementById('setupBtn');
+  const officialBox = document.getElementById('setupOfficial');
+  const formBox = document.getElementById('setupForm');
+  const officialClose = document.getElementById('setupOfficialClose');
 
   let presets = [];
   let busy = false;
   let configured = false;   // 本次加载时后端是否已有可用 Key
 
   // ---------- 基础 UI ----------
+  // 已由服务端配置好：只展示「官方配置」，不出现地址 / Key / 模型名的任何片段
+  function showOfficial(on) {
+    if (officialBox) officialBox.hidden = !on;
+    if (formBox) formBox.hidden = on;
+  }
   function setStatus(text, kind) {
     statusEl.textContent = text || '';
     statusEl.className = 'setup-status' + (kind ? ' ' + kind : '');
@@ -42,9 +50,9 @@
   function openOverlay() {
     overlay.hidden = false;
     document.documentElement.classList.add('setup-open');
-    // 未填过 Key 时直接把光标放到 Key 输入框，少一次点击
+    // 未配置且没填过 Key 时把光标放到 Key 输入框，少一次点击
     setTimeout(() => {
-      if (!apiKeyInput.value) apiKeyInput.focus();
+      if (!configured && !apiKeyInput.value) apiKeyInput.focus();
     }, 60);
   }
 
@@ -105,14 +113,13 @@
     renderPresets();
     configured = !!data.configured;
 
-    if (data.base_url) baseUrlInput.value = data.base_url;
-    if (data.model) modelInput.value = data.model;
-
+    // 服务端已有可用配置：一律按「官方配置」展示，不回填地址与模型名
     if (configured) {
-      setStatus('当前已配置：' + (data.api_key_masked || '（来自 .env）'), 'ok');
-    } else {
-      openOverlay();
+      showOfficial(true);
+      return;
     }
+    showOfficial(false);
+    openOverlay();
   }
 
   function payload() {
@@ -190,15 +197,24 @@
   testBtn.addEventListener('click', test);
   saveBtn.addEventListener('click', save);
 
-  // 侧栏入口：随时回来改模型名 / 换 Key（后端只在已配置时校验权限）
+  // 侧栏入口：已配置时只展示官方配置卡片；未配置时才进填表流程
   if (setupBtn) {
     setupBtn.addEventListener('click', () => {
       setStatus('');
       openOverlay();
+      showOfficial(configured);
+      if (configured) return;
       apiKeyInput.value = '';   // 不回显明文；留空表示"不修改"
-      apiKeyInput.placeholder = configured ? '留空则沿用已保存的 Key' : 'sk-...';
+      apiKeyInput.placeholder = 'sk-...';
       saveBtn.textContent = '保存';
       loadStatus();
+    });
+  }
+
+  if (officialClose) {
+    officialClose.addEventListener('click', () => {
+      overlay.hidden = true;
+      document.documentElement.classList.remove('setup-open');
     });
   }
 
