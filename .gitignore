@@ -92,6 +92,7 @@ chroma_db/
 # 一次性脚本 / 历史 scratch
 # ============================================================
 优化.py
+frontend/_shot.html
 tests/_*
 tests/*_run.log
 
