@@ -633,5 +633,13 @@
 
 <script src="/assets/js/main.js?v=2026120219"></script>
 <script src="/assets/js/mobile.js?v=2026120703"></script>
-</body>
+<script>
+(function(){
+  var sec=new URLSearchParams(location.search).get('sec');
+  if(!sec) return;
+  document.documentElement.style.scrollBehavior='auto';
+  var el=document.getElementById(sec);
+  if(el){ setTimeout(function(){ el.scrollIntoView({behavior:'instant',block:'start'}); window.scrollTo(0, el.getBoundingClientRect().top+window.scrollY); }, 600); }
+})();
+</script></body>
 </html>
