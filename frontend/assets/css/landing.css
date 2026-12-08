@@ -217,7 +217,7 @@
 }
 
 .landing-debate-visual::after {
-  background: linear-gradient(90deg, var(--landing-dark), rgb(23 46 43 / .86) 30%, rgb(23 46 43 / .16) 68%, transparent);
+  background: linear-gradient(90deg, var(--landing-dark), rgb(23 46 43 / .72) 26%, rgb(23 46 43 / .08) 60%, transparent);
 }
 
 .landing-main img {
