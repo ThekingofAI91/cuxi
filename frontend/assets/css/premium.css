@@ -20,193 +20,12 @@
   --shadow-lux-dark: 0 2px 6px rgba(0, 0, 0, 0.4), 0 24px 48px -18px rgba(0, 0, 0, 0.55);
 }
 
-/* 纸纹肌理（SVG 噪点 + 金晕渐变，浅色页面通用覆盖层） */
-body .intro-stage::after,
-body .zone-stage::after,
-body .select-stage::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  background-image:
-    radial-gradient(1200px 500px at 50% -8%, rgba(201, 169, 97, 0.10), transparent 62%),
-    radial-gradient(900px 420px at 88% 108%, rgba(140, 120, 80, 0.07), transparent 60%),
-    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.82' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='180' height='180' filter='url(%23n)' opacity='0.05'/%3E%3C/svg%3E");
-}
-
-/* ---------- 首屏 intro：暖纸 + 鎏金细节 ---------- */
-body .intro-stage {
-  background:
-    radial-gradient(1400px 620px at 50% -12%, rgba(201, 169, 97, 0.14), transparent 60%),
-    radial-gradient(1000px 520px at 12% 110%, rgba(120, 104, 72, 0.10), transparent 62%),
-    linear-gradient(180deg, #FBFAF6 0%, #F6F3EB 58%, #F1EDE2 100%);
-  transition: opacity 0.9s var(--ease-lux), transform 0.9s var(--ease-lux);
-}
-body .intro-inner { position: relative; z-index: 1; }
-
-body .intro-brand {
-  color: var(--gold-deep) !important;
-  letter-spacing: 6px !important;
-  font-weight: 500;
-}
-
-/* 蓝色 App 图标 → 墨金色调和（滤镜统一色相，去掉违和的原色蓝） */
-body .hb-logo {
-  border-radius: 22%;
-  filter: grayscale(0.15) sepia(0.55) hue-rotate(-8deg) saturate(1.5) brightness(0.96);
-  box-shadow:
-    0 0 0 1px rgba(201, 169, 97, 0.35),
-    0 10px 28px -10px rgba(140, 110, 50, 0.45),
-    0 2px 6px rgba(20, 16, 8, 0.10);
-  transition: transform 0.6s var(--ease-lux), box-shadow 0.6s var(--ease-lux);
-}
-body .intro-stage:hover .hb-logo {
-  transform: translateY(-2px);
-  box-shadow:
-    0 0 0 1px rgba(201, 169, 97, 0.5),
-    0 16px 36px -12px rgba(140, 110, 50, 0.55),
-    0 3px 8px rgba(20, 16, 8, 0.12);
-}
-
-body .intro-title {
-  font-weight: 600 !important;
-  letter-spacing: 0.06em !important;
-  text-shadow: 0 1px 0 rgba(255, 255, 255, 0.7);
-}
-body .intro-title::after {
-  content: "";
-  display: block;
-  width: 56px;
-  height: 1px;
-  margin: 26px auto 0;
-  background: linear-gradient(90deg, transparent, var(--gold), transparent);
-}
-body .intro-sub {
-  color: #8A8272 !important;
-  letter-spacing: 0.12em !important;
-  line-height: 2 !important;
-}
-
-/* CTA：墨金胶囊 + 流光扫过 */
-body .intro-cta {
-  position: relative;
-  overflow: hidden;
-  background: linear-gradient(135deg, #23201A 0%, #171512 55%, #23201A 100%) !important;
-  color: #F3EBD8 !important;
-  letter-spacing: 8px !important;
-  padding: 15px 58px 15px 66px !important;
-  border: 1px solid rgba(201, 169, 97, 0.45);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 235, 190, 0.14),
-    0 1px 2px rgba(20, 16, 8, 0.18),
-    0 14px 30px -14px rgba(60, 48, 22, 0.5);
-  transition: transform 0.5s var(--ease-lux), box-shadow 0.5s var(--ease-lux), border-color 0.5s var(--ease-lux);
-}
-body .intro-cta::before {
-  content: "";
-  position: absolute;
-  top: 0;
-  left: -80%;
-  width: 55%;
-  height: 100%;
-  background: linear-gradient(105deg, transparent, rgba(255, 240, 200, 0.22), transparent);
-  transform: skewX(-18deg);
-  transition: left 0.85s var(--ease-lux);
-}
-body .intro-cta:hover {
-  transform: translateY(-2px);
-  border-color: rgba(201, 169, 97, 0.85);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 235, 190, 0.2),
-    0 2px 4px rgba(20, 16, 8, 0.2),
-    0 20px 44px -16px rgba(60, 48, 22, 0.62);
-}
-body .intro-cta:hover::before { left: 130%; }
-
-body .intro-notice { position: relative; z-index: 1; }
 body .notice-link {
   border-bottom: 1px solid rgba(168, 137, 76, 0.35) !important;
   transition: color 0.4s var(--ease-lux), border-color 0.4s var(--ease-lux);
 }
 body .notice-link:hover { border-color: var(--gold-deep) !important; color: #5A5038; }
 
-/* ---------- 选区 zone：纸上双联卡 ---------- */
-body .zone-stage {
-  background:
-    radial-gradient(1200px 560px at 50% -10%, rgba(201, 169, 97, 0.12), transparent 62%),
-    linear-gradient(180deg, #FBFAF6 0%, #F5F2EA 100%);
-}
-body .zone-stage .select-title {
-  letter-spacing: 0.14em;
-}
-
-body .zone-card {
-  position: relative;
-  background: linear-gradient(165deg, rgba(255, 255, 255, 0.92), rgba(250, 247, 240, 0.86)) !important;
-  border: 1px solid rgba(60, 50, 30, 0.10) !important;
-  border-radius: 4px !important;
-  box-shadow: var(--shadow-lux-1);
-  backdrop-filter: blur(6px);
-  transition: transform 0.55s var(--ease-lux), box-shadow 0.55s var(--ease-lux), border-color 0.55s var(--ease-lux);
-}
-body .zone-card::before {
-  content: "";
-  position: absolute;
-  top: -1px;
-  left: 10%;
-  right: 10%;
-  height: 1px;
-  background: linear-gradient(90deg, transparent, var(--gold-soft), transparent);
-  transition: background 0.55s var(--ease-lux);
-}
-/* 四角书耳（hover 浮现的金色角括） */
-body .zone-card::after {
-  content: "";
-  position: absolute;
-  inset: 6px;
-  pointer-events: none;
-  opacity: 0;
-  transition: opacity 0.55s var(--ease-lux);
-  background:
-    linear-gradient(var(--gold), var(--gold)) top left / 14px 1px,
-    linear-gradient(var(--gold), var(--gold)) top left / 1px 14px,
-    linear-gradient(var(--gold), var(--gold)) top right / 14px 1px,
-    linear-gradient(var(--gold), var(--gold)) top right / 1px 14px,
-    linear-gradient(var(--gold), var(--gold)) bottom left / 14px 1px,
-    linear-gradient(var(--gold), var(--gold)) bottom left / 1px 14px,
-    linear-gradient(var(--gold), var(--gold)) bottom right / 14px 1px,
-    linear-gradient(var(--gold), var(--gold)) bottom right / 1px 14px;
-  background-repeat: no-repeat;
-}
-body .zone-card:hover {
-  transform: translateY(-5px);
-  border-color: rgba(201, 169, 97, 0.5) !important;
-  box-shadow: var(--shadow-lux-2);
-}
-body .zone-card:hover::before {
-  background: linear-gradient(90deg, transparent, var(--gold), transparent);
-}
-body .zone-card:hover::after { opacity: 0.85; }
-
-body .zone-card-name {
-  font-family: "Cormorant Garamond", "Noto Serif SC", "Songti SC", serif !important;
-  font-size: 30px !important;
-  font-weight: 600 !important;
-  letter-spacing: 0.22em !important;
-  color: #211D14 !important;
-}
-body .zone-card-desc {
-  color: #7E7663 !important;
-  letter-spacing: 0.08em !important;
-  line-height: 1.9 !important;
-}
-
-/* ---------- 选人 select ---------- */
-body .select-stage {
-  background:
-    radial-gradient(1300px 560px at 50% -10%, rgba(201, 169, 97, 0.11), transparent 60%),
-    linear-gradient(180deg, #FBFAF6 0%, #F5F2EA 100%);
-}
 body .char-cards > * {
   transition: transform 0.55s var(--ease-lux), box-shadow 0.55s var(--ease-lux),
     border-color 0.55s var(--ease-lux), opacity 0.7s var(--ease-lux);
@@ -216,19 +35,6 @@ body .char-cards > *:hover {
   transform: translateY(-5px);
   box-shadow: var(--shadow-lux-2);
   border-color: rgba(201, 169, 97, 0.55) !important;
-}
-
-/* ---------- 角色详情 detail：只做点缀（背景图已足够美） ---------- */
-body .detail-stage .detail-enter {
-  background: linear-gradient(135deg, rgba(201, 169, 97, 0.16), rgba(201, 169, 97, 0.06)) !important;
-  border: 1px solid rgba(201, 169, 97, 0.55) !important;
-  color: #EFDDB2 !important;
-  box-shadow: inset 0 1px 0 rgba(255, 240, 200, 0.14), 0 10px 26px -12px rgba(0, 0, 0, 0.6);
-  transition: transform 0.5s var(--ease-lux), box-shadow 0.5s var(--ease-lux), background 0.5s var(--ease-lux);
-}
-body .detail-stage .detail-enter:hover {
-  transform: translateY(-2px);
-  background: linear-gradient(135deg, rgba(201, 169, 97, 0.28), rgba(201, 169, 97, 0.12)) !important;
 }
 
 /* ---------- 聊天 chat：墨色玻璃 + 鎏金交互 ---------- */
@@ -406,12 +212,6 @@ body .msg-animate {
 }
 
 /* 圆桌主按钮：墨金 */
-body[data-theme='original'] .rt-start:not([disabled]) {
-  background: linear-gradient(135deg, rgba(201, 169, 97, 0.85), rgba(168, 137, 76, 0.85)) !important;
-  color: #171310 !important;
-  border: none !important;
-}
-
 /* 动效尊重系统偏好 */
 @media (prefers-reduced-motion: reduce) {
   body[data-theme='original'] .hero-avatar { animation: none; }

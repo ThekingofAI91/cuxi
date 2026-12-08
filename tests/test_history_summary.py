@@ -120,8 +120,32 @@ def test_overflow_summary_and_recent_turns_are_injected_together(session_store, 
     history = runtime.get_conversation_history("s")
     assert history == recent[1:] + [("问题6", "完整回答6")]
     messages = runtime.build_direct_messages("当前问题", history=history, session_id="s")
-    history_text = messages[1][1]
-    assert "【早期对话摘要】" in history_text
-    assert "最早讨论的问题1" in history_text
-    assert all(f"完整回答{i}" in history_text for i in range(2, 7))
+    assert messages[1][0] == "system"
+    assert "【早期对话摘要】" in messages[1][1]
+    assert "最早讨论的问题1" in messages[1][1]
+    assert messages[2:-1] == [
+        message
+        for question, answer in history
+        for message in (("user", question), ("assistant", answer))
+    ]
     assert messages[-1] == ("user", "当前问题")
+
+
+def test_evidence_reservation_drops_oldest_whole_history_turn(monkeypatch):
+    monkeypatch.setattr(runtime, "get_scene_config", lambda: None)
+    monkeypatch.setattr(runtime, "_DIRECT_INPUT_CHARS", 120)
+    messages = runtime.build_direct_messages(
+        "接着说",
+        history=[("早期问题", "早期回答" * 15), ("后来问题", "后来回答")],
+        character_role_prompt="人物",
+        post_history_directive="用人物的口吻",
+        reserved_chars=30,
+    )
+
+    assert messages[0] == ("system", "人物")
+    assert messages[2:] == [
+        ("user", "后来问题"),
+        ("assistant", "后来回答"),
+        ("system", "用人物的口吻"),
+        ("user", "接着说"),
+    ]

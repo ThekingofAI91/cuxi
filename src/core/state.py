@@ -42,6 +42,10 @@ class AgentState(TypedDict):
     # 后历史指令：插在对话历史之后再钉一次角色（对应 SillyTavern Author's Note）。
     # 模型对越靠后的内容越敏感，历史一长人设就会被稀释，靠这条防长对话漂移。
     post_history_directive: Optional[str]
+    # 酒馆式分条装配（prompt_builder.build_persona_messages 的产物）：
+    # 多条 system + 示例对话作为真正的 user/assistant 消息。一对一专用；
+    # None = 走旧的单条 character_role_prompt（圆桌与兜底路径不受影响）。
+    persona_messages: Optional[list]
     # 按角色的采样覆盖：{"temperature":..,"top_p":..,"frequency_penalty":..}；
     # 仅 OpenAI 兼容参数，缺省/None 表示沿用代码默认值，让不同角色有不同的说话手感。
     sampling: Optional[dict]
@@ -60,6 +64,7 @@ class AgentState(TypedDict):
 
     # ---- 用户长期记忆 ----
     user_memory: Optional[str]            # 已渲染的记忆条目块（空串/None = 无记忆，不注入）
+    episode_memory: Optional[str]         # 用户与这位人物之间的往事块（按人物隔离，空串/None = 不注入）
 
     # ---- 流式输出 ----
     stream_callback: Optional[Any]      # 流式 token 回调 (async callable, token: str) -> None

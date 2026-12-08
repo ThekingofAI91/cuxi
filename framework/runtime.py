@@ -28,6 +28,7 @@ import threading
 from src.core.llm import get_chat_llm, astream_nonempty, ainvoke_nonempty
 from src.core.config import settings
 from src.core.session_store import get_store as _get_session_store
+from scenes.persona_chat.prompt_builder import PERSONA_HISTORY_DIVIDER
 
 
 # ============================================================
@@ -349,6 +350,11 @@ def format_history_for_prompt(history: list[tuple[str, str]], max_turns: int = N
 # 直接回答的消息装配
 # ============================================================
 
+_DIRECT_INPUT_CHARS = 20_000
+_RECENT_HISTORY_CHARS = 10_000
+_HISTORY_FACTS = "引用对话历史中的信息时，原样保留用户提供的数字、日期、名称和更正。"
+
+
 def build_direct_messages(
     query: str,
     history: list[tuple[str, str]] = None,
@@ -358,23 +364,27 @@ def build_direct_messages(
     zone: str = "education",
     post_history_directive: str = None,
     user_memory: str = None,
+    episode_memory: str = None,
+    persona_messages: list = None,
+    *,
+    reserved_chars: int = 0,
 ) -> list:
-    """装配回答用的消息序列：人设 → 用户记忆 → 资料 → 历史 → 后历史指令 → 提问。
-
-    顺序是刻意的，工具化检索路径（framework/tool_agent）复用本函数，
-    让"直接回答"与"查完资料再回答"两条路的消息结构完全一致。
-    - 资料放在对话历史之前：历史越长，越会稀释"必须基于资料"的硬约束
-    - 后历史指令放在历史之后：长对话靠它最后再钉一次人设（对应酒馆 Author's Note）
-    这两条顺序别动，动了人设就会漂。
-    """
+    """在保留人设、本轮提问和证据后，按字符预算装入真实历史。"""
     config = get_scene_config()
     # 角色提示词已包含技能中的口吻要求，不再叠加共享人设覆盖它。
-    system_prompt = character_role_prompt or (
+    default_system = (
         config.direct_response_system_prompt if config else "你是一个友好的AI助手。"
     )
 
-    # 构建消息列表，注入对话历史
-    messages = [("system", system_prompt)]
+    if persona_messages:
+        # 酒馆式：开头就是多条 system + 示例消息，不再有兜底 system
+        messages: list = [
+            (role, text) for role, text in persona_messages
+            if (role, text) != ("system", PERSONA_HISTORY_DIVIDER)
+        ]
+    else:
+        system_prompt = character_role_prompt or default_system
+        messages = [("system", system_prompt)]
 
     # 注入检索上下文（基于知识库的资料），减少幻觉
     if user_memory:
@@ -382,6 +392,12 @@ def build_direct_messages(
         # 优先级低于硬约束（资料核查话术），但要在对话历史之前被看到
         from src.core.memory import format_memory_directive
         messages.append(("system", format_memory_directive(user_memory)))
+
+    if episode_memory:
+        # 往事：用户和这位人物之间发生过的事。按人物隔离——
+        # 跟荣格聊过的私事不会被峰哥说出来（召回时按 character_id 过滤）
+        from src.core.memory import format_episode_directive
+        messages.append(("system", format_episode_directive(episode_memory)))
 
     if context:
         if zone == "entertainment":
@@ -413,19 +429,34 @@ def build_direct_messages(
 ## 参考资料
 {context}"""))
 
-    if history:
-        history_text = format_history_for_prompt(history, max_turns=settings.max_history_turns, session_id=session_id)
-        # 历史使用指令按场景配置（名人对话鼓励延续，保持话题连贯）
-        history_instruction = ""
-        if config:
-            history_instruction = getattr(config, 'history_instruction', "") or ""
-        if not history_instruction:
-            history_instruction = "以下是之前的对话历史（仅用于理解指代和背景，不要主动延伸历史话题）："
-        messages.append(("system", f"""{history_instruction}
+    summary = get_conversation_summary(session_id) if session_id else ""
+    if history or summary:
+        history_instruction = getattr(config, "history_instruction", "") or PERSONA_HISTORY_DIVIDER
+        history_header = f"{history_instruction.strip()}\n{_HISTORY_FACTS}"
+        available = min(
+            _RECENT_HISTORY_CHARS,
+            _DIRECT_INPUT_CHARS - reserved_chars - sum(len(text) for _, text in messages)
+            - len(query) - len(post_history_directive or "") - len(history_header),
+        )
+        if available > 0:
+            recent = []
+            # 保留连续且完整的最新轮次，避免把不相邻的问答视为连续历史。
+            max_turns = max(1, settings.max_history_turns)
+            for question, answer in reversed((history or [])[-max_turns:]):
+                size = len(question) + len(answer)
+                if size > available:
+                    break
+                recent.append((question, answer))
+                available -= size
 
-{history_text}
-
-【重要】引用对话历史中的信息时，必须原样保留用户提供的具体数字、分数、日期、名称等，不得修改或近似。"""))
+            summary_block = f"【早期对话摘要】\n{summary}" if summary else ""
+            include_summary = bool(summary_block) and len(summary_block) + 2 <= available
+            if include_summary:
+                history_header += f"\n\n{summary_block}"
+            if recent or include_summary:
+                messages.append(("system", history_header))
+            for question, answer in reversed(recent):
+                messages.extend((("user", question), ("assistant", answer)))
 
     # 后历史指令：历史之后再钉一次角色。人设指令全在最前面时，
     # 对话历史越长稀释越严重，这条是长对话不跑偏的关键（对应酒馆 Author's Note）。
@@ -448,6 +479,8 @@ async def _generate_direct_response(
     post_history_directive: str = None,
     sampling: dict = None,
     user_memory: str = None,
+    episode_memory: str = None,
+    persona_messages: list = None,
 ) -> str:
     """
     当不需要调用任何 Agent 时，直接用 LLM 生成对话式回复。
@@ -513,6 +546,8 @@ async def _generate_direct_response(
             zone=zone,
             post_history_directive=post_history_directive,
             user_memory=user_memory,
+            episode_memory=episode_memory,
+            persona_messages=persona_messages,
         )
 
         # 流式输出（空响应容错：上游偶发 200 空壳，未推送任何 token 时安全重试）

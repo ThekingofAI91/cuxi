@@ -109,6 +109,25 @@ def test_turns_trimmed_by_round_not_by_entry(store):
     assert got.turns[-2]["content"] == f"行动{ls.MAX_TURNS + 4}"
 
 
+def test_generated_opening_survives_consecutive_trims_and_reload(store):
+    opening = {"role": "narrator", "content": "西市的黑门第一次打开。", "ts": 0.0}
+    save = _new_save(turns=[opening])
+    for i in range(ls.MAX_TURNS + 2):
+        save.turns.extend([
+            {"role": "user", "content": f"行动{i}", "ts": float(i)},
+            {"role": "narrator", "content": f"叙述{i}", "ts": float(i)},
+        ])
+        ls.save_legend(save)
+        save = ls.load_legend(save.id)
+
+    assert save.turn_count() == ls.MAX_TURNS
+    assert save.turns[0] == opening
+    assert save.turns[1]["content"] == "行动2"
+    messages = lg.build_messages(save, "继续走")
+    assert messages[1].content == opening["content"]
+    assert messages[1].type == "ai"
+
+
 def test_load_tolerates_missing_fields(store):
     """旧档缺字段要能补默认值，不能因为一次格式演进废掉用户存档。"""
     import json
@@ -251,6 +270,46 @@ def test_messages_opening_has_no_action():
     assert len(msgs) == 2      # system + 开场指令
     assert "游戏开始" in msgs[-1].content
     assert "不要替主角做决定" in msgs[-1].content
+
+
+def test_author_opening_reaches_first_prompt_and_legacy_continuation(store):
+    setting = "一封署名不明的信出现在渡口。"
+    first = lg.build_messages(_new_save(opening=setting), None)
+    assert setting in first[-1].content
+
+    # 已被旧代码裁剪的存档从玩家行动起头，作者填写的原设定仍在。
+    save = _new_save(opening=setting, turns=[
+        {"role": "user", "content": "把信收好", "ts": 1.0},
+        {"role": "narrator", "content": "摆渡人敲了两下船板。", "ts": 1.0},
+    ])
+    ls.save_legend(save)
+    restored = ls.load_legend(save.id)
+    messages = lg.build_messages(restored, "走上船")
+    assert setting in messages[-1].content
+    assert messages[2].content == "摆渡人敲了两下船板。"
+
+
+def test_prompt_budget_keeps_whole_recent_pairs_and_live_state(monkeypatch):
+    save = _state_save()
+    opening = "剑在窗台上。"
+    save.turns = [{"role": "narrator", "content": opening}]
+    action = "把信递过去"
+    core_size = sum(len(message.content) for message in lg.build_messages(save, action))
+    monkeypatch.setattr(lg, "_LEGEND_PROMPT_MAX_CHARS", core_size + 300)
+    for index in range(3):
+        save.turns.extend([
+            {"role": "user", "content": f"行动{index}" + "甲" * 100},
+            {"role": "narrator", "content": f"叙述{index}" + "乙" * 100},
+        ])
+
+    messages = lg.build_messages(save, action)
+    assert [message.type for message in messages] == ["system", "ai", "human", "ai", "human"]
+    assert save.world in messages[0].content
+    assert opening == messages[1].content
+    assert "行动2" in messages[2].content and "叙述2" in messages[3].content
+    assert action in messages[-1].content and lg.STATE_OPEN in messages[-1].content
+    assert sum(len(message.content) for message in messages) <= lg._LEGEND_PROMPT_MAX_CHARS
+    assert save.turn_count() == 3
 
 
 def test_messages_skip_empty_history_entries():

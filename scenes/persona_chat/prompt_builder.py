@@ -155,3 +155,129 @@ def build_post_history_directive(character: Any, query: str = "", *, scan_text: 
     query / scan_text 保留调用兼容性；词条仅在 build_character_prompt 中注入。
     """
     return resolve_persona_sections(character).post_history_instructions
+
+
+# ============================================================
+# 分条装配（一对一用）：一条消息管一件事，示例对话贴近真实对话
+# ============================================================
+# 2026-12-01 改。此前一对一和圆桌共用 build_character_prompt，把人设、性格、场景、
+# 世界书、示例、口吻拼成一整条 system（jung.md 的全部内容约 3,000 字塞在一个块里）。
+# 实测问题：示例对话被埋在 system 文本中间，模型对它的模仿远弱于末尾的口吻规则；
+# 于是「动作怎么写、结尾怎么收」全靠规则文字描述，规则一多清单化就回来。
+# 学酒馆的做法（public/scripts/openai.js prepareOpenAIMessages）：
+#   - 人设各段各自成一条 system，不互相稀释
+#   - 示例对话作为真正的 user/assistant 消息放在真实历史之前——模型对
+#     「对话里出现过的话」的模仿强度远高于「system 里描述的话」
+#   - 口吻要求仍留 system（它是规则，不是对话）
+# 圆桌不走这条路：它只要一条 system 做身份块，继续用 build_character_prompt。
+
+_MAIN_TASK = "你是「{name}」，正在和来访者一对一交谈。用他本人的身份、他本人的经历和他本人的学说回答，用中文。"
+
+_EXAMPLE_DIVIDER = "以下几轮是你平时说话的样子，只学语气、节奏和句式；里面的事没有发生过，不要当成记忆，也不要照搬内容。"
+PERSONA_HISTORY_DIVIDER = "以下是你和这位来访者真实的对话记录。"
+_EXAMPLE_CHARS = 1_800
+
+
+def parse_mes_example(text: str) -> list[tuple[str, str]]:
+    """把角色卡的示例对话（{{user}}: / {{char}}: 交替）解析成 (role, text) 对。
+
+    解析失败或格式不完整时返回空列表——示例是锦上添花，不能因为它让主链路炸。
+    """
+    if not text:
+        return []
+    turns: list[tuple[str, str]] = []
+    role = None
+    buf: list[str] = []
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        if line == "<START>":
+            if role and buf:
+                turns.append((role, "\n".join(buf).strip()))
+            role, buf = None, []
+            continue
+        if line.startswith("{{user}}:"):
+            if role and buf:
+                turns.append((role, "\n".join(buf).strip()))
+            role, buf = "user", []
+            text_after = line[len("{{user}}:"):].strip()
+            if text_after:
+                buf.append(text_after)
+        elif line.startswith("{{char}}:"):
+            if role and buf:
+                turns.append((role, "\n".join(buf).strip()))
+            role, buf = "assistant", []
+            text_after = line[len("{{char}}:"):].strip()
+            if text_after:
+                buf.append(text_after)
+        else:
+            if role:
+                buf.append(line)
+    if role and buf:
+        turns.append((role, "\n".join(buf).strip()))
+    return turns
+
+
+def select_example_pairs(
+    messages: list[tuple[str, str]], budget: int,
+) -> list[tuple[str, str]]:
+    """按卡片顺序保留完整的示例问答。"""
+    selected = []
+    for question, answer in zip(messages, messages[1:]):
+        if question[0] != "user" or answer[0] != "assistant":
+            continue
+        size = len(question[1]) + len(answer[1])
+        if size <= budget:
+            selected.extend((question, answer))
+            budget -= size
+    return selected
+
+
+def build_persona_messages(
+    character: Any,
+    query: str = "",
+    *,
+    scan_text: str = "",
+    has_history: bool = False,
+) -> list[tuple[str, str]]:
+    """把角色卡拆成「多条 system + 示例对话消息」返回。
+
+    返回的列表已经按最终顺序排好，调用方把它接到自己的消息序列前面即可：
+        system 主任务 → system 身份/性格/场景 → system 世界书命中 → system 口吻 →
+        system 示例分隔 → user/assistant 示例 → [system 真实对话分隔]
+    调用方在这之后接：用户记忆 / 往事 / 资料 / 对话历史 / 后历史指令 / 提问。
+
+    has_history=False 时不加「真实对话分隔」——分隔条说「以下是对话记录」，
+    后面却没有记录，反而给模型一个虚假指令。
+    场景与开场白不是规则，是「你此刻在哪、开场说了什么」，和身份合并成一条。
+    """
+    sections = resolve_persona_sections(character)
+    name = str(getattr(character, "name", "") or getattr(character, "id", ""))
+    parts: list[tuple[str, str]] = []
+
+    parts.append(("system", _MAIN_TASK.format(name=name)))
+
+    identity = [sections.role_prompt]
+    if sections.personality:
+        identity.append("【性格特质】\n" + sections.personality)
+    if sections.scenario:
+        identity.append("【当前场景】\n" + sections.scenario)
+    parts.append(("system", "\n\n".join(t for t in identity if t)))
+
+    scan = "\n".join(t for t in (scan_text, query) if t)
+    hits = match_lorebook(sections.lorebook, scan)
+    if hits:
+        parts.append(("system", _format_lorebook(hits)))
+
+    if sections.voice_directive:
+        parts.append(("system", sections.voice_directive))
+
+    example = select_example_pairs(parse_mes_example(sections.mes_example), _EXAMPLE_CHARS)
+    if example:
+        parts.append(("system", _EXAMPLE_DIVIDER))
+        parts.extend(example)
+
+    if has_history:
+        parts.append(("system", PERSONA_HISTORY_DIVIDER))
+    return parts

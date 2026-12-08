@@ -59,6 +59,7 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from scenes.persona_chat.legend_store import (
     FIELD_KIND_LABELS,
     LegendSave,
+    find_opening_turn,
 )
 from scenes.persona_chat.skill_loader import legend_prompt_template
 from src.core.config import settings
@@ -75,6 +76,9 @@ STYLE_HINTS = {
 # 主角行动最多多长。太短（一句话）模型没有可发挥的着力点，
 # 太长说明用户在写小说而不是在做选择。
 MAX_ACTION_CHARS = 1000
+
+# 在世界设定、现有状态和本轮行动占用后，按整轮装入最近历史。
+_LEGEND_PROMPT_MAX_CHARS = 12000
 
 # 状态块的起止标记。选这对尖括号是因为它在中文叙事正文里几乎不可能自然出现，
 # 不会把正文误当块头切掉。★改动要同步 legend.js 的常量。
@@ -372,36 +376,51 @@ def _format_reminder() -> str:
 def build_messages(save: LegendSave, action: str | None) -> list:
     """装配本轮请求的 messages。
 
-    action 为 None 表示开局（模型自己起头）；否则是玩家的行动。
-    历史只取最近的若干条——存档侧已经按轮裁剪过，这里不再二次裁。
+    优先保留世界、现有状态、本轮输入与开场锚点，再装入连续的近期问答。
     """
-    msgs: list = [SystemMessage(content=build_system_prompt(save))]
-    for t in save.turns:
-        role = t.get("role")
-        content = (t.get("content") or "").strip()
-        # ★必须用 strip 后的判空：`if not content` 对 "  "（全空白）判为真，
-        # 会把空白记录当成一条真实历史注入给模型（测试抓到过）。
-        if not content:
-            continue
-        if role == "user":
-            # 给玩家的输入加上角色前缀，强化「这是主角在行动」的信号，
-            # 避免模型把玩家的话当成旁白或自己的台词。
-            msgs.append(HumanMessage(content=f"（{save.protagonist_name}的行动）{content}"))
-        elif role == "narrator":
-            msgs.append(AIMessage(content=content))
-
+    system = build_system_prompt(save)
+    action_prefix = f"（{save.protagonist_name}的行动）"
+    author_opening = (save.opening or "").strip()
+    opening_turn = find_opening_turn(save.turns)
+    opening = opening_turn["content"].strip() if opening_turn else ""
     if action is None:
-        msgs.append(HumanMessage(
-            content="（游戏开始。请用一段叙述开场：交代场景与在场的人，"
-                    f"并在结尾给 {save.protagonist_name} 一个自然的下手处。"
-                    "记住不要替主角做决定。）" + _state_reminder(save)
-                    + _format_reminder()
-        ))
+        current = ("（游戏开始。请用一段叙述开场：交代场景与在场的人，"
+                   f"并在结尾给 {save.protagonist_name} 一个自然的下手处。"
+                   "记住不要替主角做决定。）")
+        if author_opening:
+            current += f"\n\n【作者指定的开场情境】\n{author_opening}\n"
     else:
-        msgs.append(HumanMessage(
-            content=f"（{save.protagonist_name}的行动）{action}"
-                    + _state_reminder(save) + _format_reminder()
-        ))
+        current = action_prefix + action
+        if author_opening and not opening:
+            # 旧存档可能已丢失第一条叙述，仍可用作者原设定定位事件。
+            current = f"【早先的开场设定，仅供续写参考】\n{author_opening}\n\n" + current
+    current += _state_reminder(save) + _format_reminder()
+
+    pairs = []
+    pending_action = ""
+    for turn in save.turns:
+        content = (turn.get("content") or "").strip()
+        if turn.get("role") == "user":
+            pending_action = action_prefix + content if content else ""
+        elif turn.get("role") == "narrator" and content and pending_action:
+            pairs.append((pending_action, content))
+            pending_action = ""
+
+    remaining = _LEGEND_PROMPT_MAX_CHARS - len(system) - len(opening) - len(current)
+    retained = []
+    for user, narrator in reversed(pairs):
+        size = len(user) + len(narrator)
+        if size > remaining:
+            break
+        retained.append((user, narrator))
+        remaining -= size
+
+    msgs = [SystemMessage(content=system)]
+    if opening:
+        msgs.append(AIMessage(content=opening))
+    for user, narrator in reversed(retained):
+        msgs.extend((HumanMessage(content=user), AIMessage(content=narrator)))
+    msgs.append(HumanMessage(content=current))
     return msgs
 
 

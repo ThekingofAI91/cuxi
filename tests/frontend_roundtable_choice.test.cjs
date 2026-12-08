@@ -36,6 +36,7 @@ class Element {
   appendChild(child) { this.children.push(child); return child; }
   addEventListener(name, callback) { this.listeners[name] = callback; }
   click() { if (!this.disabled && this.listeners.click) return this.listeners.click({ target: this }); }
+  focus() { this.focused = true; }
   setAttribute(name, value) { this[name] = value; }
   querySelector(selector) {
     if (!this.queries.has(selector)) this.queries.set(selector, new Element());
@@ -130,6 +131,24 @@ function setup(respond = () => sse([{ type: 'end' }]), storage = new Map()) {
 
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
+test('explains why Start is disabled and enables it once the topic and participants are ready', () => {
+  const { context, el } = setup();
+  const characters = context.state.characters;
+  context.state.characters = [];
+  context.updateRtStartBtn();
+  assert.equal(el('rtStartBtn').disabled, true);
+  assert.equal(el('rtStartHint').hidden, false);
+  assert.match(el('rtStartHint').textContent, /应用服务/);
+
+  context.state.characters = characters;
+  context.updateRtStartBtn();
+  assert.match(el('rtStartHint').textContent, /填好议题/);
+  el('rtTopic').value = '新议题';
+  context.updateRtStartBtn();
+  assert.equal(el('rtStartHint').hidden, true);
+  assert.equal(el('rtStartBtn').disabled, false);
+});
+
 test('a single willing speaker waits for an explicit click, with no countdown', async () => {
   const { context, el, calls, choices } = setup();
   let finished = false;
@@ -208,6 +227,8 @@ for (const status of [400, 429]) {
     assert.equal(context._rtSavedSession().topic, '上一场');
     assert.equal(el('rtResumeEntry').hidden, false);
     assert.equal(vm.runInContext('rtState.sessionId', context), null);
+    assert.equal(el('rtStartBtn').disabled, false);
+    assert.match(el('rtSetupStatus').textContent, /未能开始争鸣.*创建未被接受/);
   });
 }
 
@@ -360,6 +381,7 @@ test('a saved meeting survives a new page context and resumes from its full snap
   restored.el('rtAskLeaveBtn').click();
   await resuming;
   assert.equal(restored.calls.length, 1); // Leaving keeps the checkpoint, without ending or choosing.
+  assert.equal(restored.el('roundtableEntryBtn').focused, true);
   assert.equal(restored.context._rtSavedSession().session_id, 'saved-session');
 });
 

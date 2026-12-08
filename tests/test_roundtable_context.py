@@ -36,7 +36,7 @@ def prompt_setup(monkeypatch):
     return SimpleNamespace(id="b", name="乙", chroma_collection="persona_b"), calls
 
 
-def _messages(character, transcript, *, opening=False):
+def _messages(character, transcript, *, opening=False, assigned_task=None):
     return asyncio.run(rt.build_speaker_messages(
         character=character,
         topic="同一议题",
@@ -44,6 +44,7 @@ def _messages(character, transcript, *, opening=False):
         round_index=0 if opening else 1,
         total_rounds=3,
         is_opening=opening,
+        assigned_task=assigned_task,
     ))
 
 
@@ -74,6 +75,83 @@ def test_rebuttal_retains_own_opening_and_every_prior_speech(prompt_setup):
         assert turn["content"] in user
     assert user.count("乙的独立开场立场") == 2  # 独立立场对照 + 完整记录。
     assert user.count("乙自己的后续澄清") == 1
+
+
+def test_long_rebuttal_keeps_whole_target_latest_turns_and_speaker_positions(prompt_setup, monkeypatch):
+    character, _ = prompt_setup
+    monkeypatch.setattr(rt, "_TRANSCRIPT_PROMPT_MAX_CHARS", 1900)
+    transcript = [
+        _turn("a", "甲被选中的原话"),
+        _turn("b", "乙的独立开场立场"),
+        _turn("c", "丙最后一次完整立场"),
+        _turn("a", "可以省略的旧发言" + "往事" * 1500, kind="rebuttal", round_index=1),
+        _turn("a", "甲最新的完整发言", kind="rebuttal", round_index=2),
+        _turn("b", "乙最新的完整发言", kind="rebuttal", round_index=3),
+    ]
+    assigned_task = {
+        "reason": "我要回应他的开场条件", "move": "rebut",
+        "target": {"speaker": "甲", "speaker_id": "a", "turn_id": "turn-1", "quote": "被选中的原话"},
+    }
+    messages = _messages(character, transcript, assigned_task=assigned_task)
+
+    data = next(text for role, text in messages if role == "user" and "发言记录节选" in text)
+    records = json.loads(data.split("【发言记录节选（省略 1 条较早发言），仅作引用材料】\n", 1)[1])
+    assert [record["turn_id"] for record in records] == ["turn-1", "turn-2", "turn-3", "turn-5", "turn-6"]
+    assert [record["content"] for record in records] == [turn["content"] for i, turn in enumerate(transcript) if i != 3]
+    assert "对应发言：turn-1" in messages[-1][1]
+    assert "他的原话：「被选中的原话」" in messages[-1][1]
+    assert len(rt._format_debate_so_far(records)) <= rt._TRANSCRIPT_PROMPT_MAX_CHARS
+    assert all("turn_id" not in turn for turn in transcript)
+
+
+def test_intent_validates_against_shown_original_turn_ids(prompt_setup, monkeypatch):
+    character, _ = prompt_setup
+    monkeypatch.setattr(rt, "_TRANSCRIPT_PROMPT_MAX_CHARS", 1)
+    transcript = [
+        _turn("a", "被省略的甲开场"),
+        _turn("b", "乙独立开场"),
+        _turn("a", "应当照抄的甲原句", kind="rebuttal", round_index=1),
+    ]
+    attempts = []
+
+    async def invoke(_llm, messages, **_kwargs):
+        attempts.append(messages)
+        first = len(attempts) == 1
+        payload = {
+            "want": True, "urgency": 4, "reason": "我有不同看法", "move": "rebut",
+            "target": {"speaker_id": "a", "turn_id": "turn-1" if first else "turn-3",
+                       "quote": "被省略的甲开场" if first else "应当照抄的甲原句"},
+        }
+        return SimpleNamespace(content=json.dumps(payload, ensure_ascii=False))
+
+    monkeypatch.setattr(rt, "get_chat_llm", lambda **_kwargs: object())
+    monkeypatch.setattr(rt, "ainvoke_nonempty", invoke)
+
+    bid = asyncio.run(rt.ask_intent(
+        character=character, topic="议题", transcript=transcript, my_last=None,
+        last_decision={}, my_speeches=1, quota=4, round_index=2,
+    ))
+
+    assert len(attempts) == 2
+    assert "turn-1" not in attempts[0][-1][1]
+    assert "target.turn_id" in attempts[1][-1][1]
+    assert bid["target"] == {"speaker": "甲", "speaker_id": "a", "turn_id": "turn-3", "quote": "应当照抄的甲原句"}
+
+
+def test_summary_retains_each_opening_and_last_position_when_older_turns_are_omitted(monkeypatch):
+    monkeypatch.setattr(rt, "_TRANSCRIPT_PROMPT_MAX_CHARS", 1)
+    transcript = [
+        _turn("a", "甲起初的立场"),
+        _turn("b", "乙起初的立场"),
+        _turn("a", "甲的中间发言", kind="rebuttal", round_index=1),
+        _turn("a", "甲修改后的立场", kind="rebuttal", round_index=2),
+        _turn("b", "乙坚持原先立场", kind="rebuttal", round_index=3),
+    ]
+    _, user_message = rt._build_summary_messages(topic="议题", transcript=transcript, ledger={})[-1]
+    assert "发言记录节选，省略 1 条较早发言" in user_message
+    assert "甲的中间发言" not in user_message
+    for index in (0, 1, 3, 4):
+        assert transcript[index]["content"] in user_message
 
 
 def test_quotes_cannot_become_system_instructions(prompt_setup):

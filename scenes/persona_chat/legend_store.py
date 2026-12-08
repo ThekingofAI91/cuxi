@@ -49,8 +49,7 @@ _LOCK = threading.Lock()
 MAX_NPCS = 4
 
 # 剧情历史最多保留多少轮（一轮 = 用户行动 + 一次的叙述）。
-# 超出的旧轮次会被裁掉——不裁的话上下文无限涨，既撞 token 上限又让模型
-# 把注意力放在远古剧情上。20 轮约等于一次完整短篇的长度。
+# 存档保留开场和最近 20 轮。模型的历史预算在装配消息时另行计算。
 MAX_TURNS = 20
 
 # ------------------------------------------------------------
@@ -374,7 +373,7 @@ def save_legend(save: LegendSave) -> Path:
     save.updated_at = time.time()
     if not save.created_at:
         save.created_at = save.updated_at
-    # 只保留最后 MAX_TURNS 轮，防止上下文无限增长
+    # 保留开场以及最近 MAX_TURNS 轮。
     if save.turn_count() > MAX_TURNS:
         save.turns = _trim_turns(save.turns, MAX_TURNS)
     p = _path_for(save.id)
@@ -386,8 +385,20 @@ def save_legend(save: LegendSave) -> Path:
     return p
 
 
+def find_opening_turn(turns: list[dict]) -> dict | None:
+    """开场是第一条玩家行动之前的独立叙述。"""
+    for turn in turns:
+        if not (turn.get("content") or "").strip():
+            continue
+        if turn.get("role") == "user":
+            break
+        if turn.get("role") == "narrator":
+            return turn
+    return None
+
+
 def _trim_turns(turns: list[dict], keep_rounds: int) -> list[dict]:
-    """从后往前数 keep_rounds 次用户行动，保留它们及其之后的叙述。
+    """保留开场、最近的玩家行动及对应叙述。
 
     不能简单按条数切：turns 里用户行动与叙述交替，按条切会把某轮的
     用户行动留下、叙述切掉，模型下一轮就会「忘了自己刚说了什么」。
@@ -400,7 +411,9 @@ def _trim_turns(turns: list[dict], keep_rounds: int) -> list[dict]:
             seen += 1
             if seen >= keep_rounds:
                 break
-    return turns[cut:]
+    recent = turns[cut:]
+    opening = find_opening_turn(turns[:cut])
+    return [opening, *recent] if opening is not None else recent
 
 
 def load_legend(lid: str) -> LegendSave | None:

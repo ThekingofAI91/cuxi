@@ -12,6 +12,7 @@ test_memory.py — 用户长期记忆模块
 
 import asyncio
 import hashlib
+import time
 
 import numpy as np
 import pytest
@@ -122,3 +123,121 @@ def test_delete_user_clears_all():
     assert store.delete_user("u:5") == 2
     assert store.all_for_user("u:5") == []
     assert len(store.all_for_user("u:6")) == 1, "不能误删其他用户"
+
+
+# ============================================================
+# 往事记忆（用户 × 人物）
+# ============================================================
+
+def test_episode_extract_and_store():
+    """往来事件按（用户, 人物）入库"""
+    _payload_holder["payload"] = (
+        '{"episodes": [{"text": "用户向荣格透露正在备战考研，担心再次失利"}]}'
+    )
+    asyncio.run(M.extract_and_store_episode(
+        "u:10", "jung", "荣格", "我二战考研，很怕再考不上", "先说说你最怕的是什么……"
+    ))
+    items = M.get_memory_store().all_episodes("u:10", "jung")
+    assert len(items) == 1
+    assert "备战考研" in items[0]["text"]
+    # 换一位人物看不到
+    assert M.get_memory_store().all_episodes("u:10", "adler") == []
+    # 换一个用户看不到
+    assert M.get_memory_store().all_episodes("u:11", "jung") == []
+
+
+def test_episode_retrieval_filters_by_similarity():
+    """往事召回按相似度过滤：相关的进、无关的不进"""
+    store = M.get_memory_store()
+    qvec = _fake_embed(["考研的事怎么样了？"])[0]
+    raw = _fake_embed(["y"])[0]
+    orth = raw - np.dot(raw, qvec) * qvec
+    orth = orth / np.linalg.norm(orth)
+    store.insert_episode("u:12", "jung", "用户在备战考研", qvec)
+    store.insert_episode("u:12", "jung", "用户喜欢爬山", orth)
+    store.insert_episode("u:12", "adler", "用户在备战考研", qvec)
+
+    block = asyncio.run(M.retrieve_episode_block("u:12", "jung", "考研的事怎么样了？"))
+    assert "用户在备战考研" in block
+    assert "用户喜欢爬山" not in block
+    # 人物隔离：adler 那条不被 jung 召回
+    block_adler = asyncio.run(M.retrieve_episode_block("u:12", "adler", "考研的事怎么样了？"))
+    assert "用户喜欢爬山" not in block_adler
+
+
+def test_episode_near_duplicate_updates():
+    """同一件事再次被提取 → 更新而不是堆叠"""
+    store = M.get_memory_store()
+    vec = _fake_embed(["用户在备战考研"])[0]
+    store.insert_episode("u:13", "jung", "用户在备战考研", vec)
+    M.merge_episodes(
+        store.all_episodes("u:13", "jung"), ["用户在备战考研"], store, "u:13", "jung"
+    )
+    assert len(store.all_episodes("u:13", "jung")) == 1
+
+
+def test_episode_delete_user_clears_all():
+    """注销时往来事件随用户一起删除"""
+    store = M.get_memory_store()
+    store.insert_episode("u:14", "jung", "A", _fake_embed(["a"])[0])
+    store.insert_episode("u:14", "adler", "b", _fake_embed(["b"])[0])
+    store.insert_episode("u:15", "jung", "C", _fake_embed(["c"])[0])
+    n = store.delete_user("u:14")
+    assert n == 2
+    assert store.all_episodes("u:14", "jung") == []
+    assert len(store.all_episodes("u:15", "jung")) == 1
+
+
+def test_episode_extract_disabled_or_anonymous():
+    """关开关或匿名 → 不写不读"""
+    store = M.get_memory_store()
+    # 匿名（user_key 为空）直接返回
+    asyncio.run(M.extract_and_store_episode("", "jung", "荣格", "你好", "你好"))
+    assert store.all_episodes("", "jung") == []
+    # 开关关闭
+    M.settings.memory_enabled = False
+    try:
+        asyncio.run(M.extract_and_store_episode("u:16", "jung", "荣格", "你好", "你好"))
+    finally:
+        M.settings.memory_enabled = True
+    assert store.all_episodes("u:16", "jung") == []
+
+
+# ============================================================
+# 时间感知（B 案）：相对天数由代码算，日期判断交给模型
+# ============================================================
+
+def test_relative_days_wording():
+    """今天 / 昨天 / N 天前 / N 个月前 / N 年前"""
+    now = 1_700_000_000.0
+    assert M._relative_days(now, now) == "今天"
+    assert M._relative_days(now - 86400, now) == "昨天"
+    assert M._relative_days(now - 12 * 86400, now) == "12 天前"
+    assert M._relative_days(now - 70 * 86400, now) == "2 个月前"
+    assert M._relative_days(now - 800 * 86400, now) == "2 年前"
+
+
+def test_episode_block_carries_relative_time():
+    """召回出的每条往事前面挂「多久以前」"""
+    store = M.get_memory_store()
+    vec = _fake_embed(["考研的事怎么样了？"])[0]
+    store.insert_episode("u:17", "jung", "用户下周要考试", vec)
+    # 把 updated_at 改成 12 天前
+    with store._lock:
+        store._conn.execute(
+            "UPDATE episodes SET updated_at = ? WHERE user_key = ? AND character_id = ?",
+            (time.time() - 12 * 86400, "u:17", "jung"),
+        )
+        store._conn.commit()
+
+    block = asyncio.run(M.retrieve_episode_block("u:17", "jung", "考研的事怎么样了？"))
+    assert "用户下周要考试" in block
+    assert "12 天前" in block, block
+
+
+def test_episode_directive_states_today_and_relative_rule():
+    """提示词里要有今天日期，并说明「下周」是当时的说法"""
+    text = M.format_episode_directive("- （12 天前）用户下周要考试")
+    today = time.strftime("%Y-%m-%d", time.localtime())
+    assert today in text
+    assert "下周" in text and "当时的说法" in text

@@ -31,13 +31,19 @@ const lgState = {
   style: 'classic',
   save: null,           // 当前局的完整存档
   loading: false,       // 正在生成（禁用输入）
-  streamText: '',       // 本轮流式累积的叙述
-  _streamEl: null,      // 正在流式渲染的容器
+  entering: false,      // 正在创建或读取存档
+  checkingSave: false,  // 连接中断后先读取存档，再继续操作
   changed: null,        // 这一轮真正变化的状态值（用来高亮）
 };
 
 // 叙事风格的中文名（提交给后端的是 key）
 const LG_STYLE_LABELS = { classic: '正剧', light: '轻松', dark: '肃杀' };
+const lgLobbyState = document.getElementById('lgLobbyState');
+const lgLobbyStatus = document.getElementById('lgLobbyStatus');
+const lgReloadSavesBtn = document.getElementById('lgReloadSavesBtn');
+const lgTurnFeedback = document.getElementById('lgTurnFeedback');
+const lgTurnStatus = document.getElementById('lgTurnStatus');
+const lgRetryOpeningBtn = document.getElementById('lgRetryOpeningBtn');
 
 
 // ============================================================
@@ -53,6 +59,9 @@ function openLegend() {
 
 function closeLegend() {
   legendView.hidden = true;
+  homeView.inert = false;
+  homeStage('intro');
+  document.getElementById('legendEntryBtn')?.focus({ preventScroll: true });
 }
 
 function _lgShowStage(stage) {
@@ -60,6 +69,7 @@ function _lgShowStage(stage) {
   lgLobby.hidden = stage !== 'lobby';
   lgSetup.hidden = stage !== 'setup';
   lgGame.hidden = stage !== 'game';
+  lgBackBtn.textContent = stage === 'lobby' ? '返回' : '返回故事列表';
 }
 
 
@@ -69,6 +79,8 @@ function _lgShowStage(stage) {
 
 async function loadLegendSaves() {
   if (lgMaxNpcEl) lgMaxNpcEl.textContent = String(lgState.maxNpcs);
+  lgSaves.textContent = '';
+  _lgSetLobbyStatus('正在读取故事…');
   try {
     const r = await fetch('/persona/legends');
     if (!r.ok) throw new Error('HTTP ' + r.status);
@@ -81,10 +93,18 @@ async function loadLegendSaves() {
     // 状态栏字段上限也由服务端给（两边各写一份迟早会漂）
     if (d.max_state_fields) lgState.maxStateFields = d.max_state_fields;
     if (d.max_only_fields) lgState.maxOnlyFields = d.max_only_fields;
+    _lgSetLobbyStatus('');
+    renderLegendSaves();
   } catch (e) {
     lgState.saves = [];
+    _lgSetLobbyStatus('暂时无法读取故事。', true);
   }
-  renderLegendSaves();
+}
+
+function _lgSetLobbyStatus(text, retry = false) {
+  lgLobbyStatus.textContent = text;
+  lgLobbyState.hidden = !text;
+  lgReloadSavesBtn.hidden = !retry;
 }
 
 function renderLegendSaves() {
@@ -94,7 +114,7 @@ function renderLegendSaves() {
   if (!list.length) {
     const empty = document.createElement('div');
     empty.className = 'lg-empty';
-    empty.innerHTML = '还没有进行中的故事。';
+    empty.textContent = '还没有故事。新建故事后，可以回来继续。';
     lgSaves.appendChild(empty);
     return;
   }
@@ -106,11 +126,11 @@ function renderLegendSaves() {
       : '';
     card.innerHTML = `
       <div class="lg-save-main">
-        <div class="lg-save-title">${escapeHtml(s.title || '未命名')}</div>
+        <div class="lg-save-title">${escapeHtml(s.title || '未命名故事')}</div>
         <div class="lg-save-meta">${s.turns} 轮 · ${s.npc_count} 位配角${when ? ' · ' + when : ''}</div>
       </div>
       <div class="lg-save-ops">
-        <button class="lg-btn small primary" data-op="open" type="button">继续</button>
+        <button class="lg-btn small primary" data-op="open" type="button">继续故事</button>
         <button class="lg-btn small ghost danger" data-op="del" type="button">删除</button>
       </div>`;
     card.querySelector('[data-op="open"]').addEventListener('click', () => {
@@ -125,6 +145,7 @@ function renderLegendSaves() {
 }
 
 async function deleteLegendSave(id, title) {
+  if (lgState.entering) return;
   if (!window.confirm(`删除《${title || '这个存档'}》？剧情会一起删掉，无法恢复。`)) return;
   try {
     const r = await fetch(`/persona/legend/${encodeURIComponent(id)}`, { method: 'DELETE' });
@@ -142,17 +163,19 @@ async function deleteLegendSave(id, title) {
 // ============================================================
 
 function openLegendSetup() {
+  if (lgState.entering) return;
   lgWorld.value = '';
   lgHeroName.value = '';
   lgHeroDesc.value = '';
   lgOpening.value = '';
   lgNpcs.innerHTML = '';
-  _lgAddNpcRow();   // 默认给一个配角位，省得用户找不到入口
+  lgSetup.querySelectorAll('.lg-optional').forEach(section => { section.open = false; });
   _lgClearFields();
   _lgSetStyle('classic');
-  if (lgStatus) lgStatus.textContent = '';
+  _lgSetSetupStatus('');
   _lgShowStage('setup');
-  lgWorld.focus();
+  if (matchMedia('(pointer: fine) and (min-width: 561px)').matches) lgWorld.focus();
+  else document.getElementById('lgSetupTitle').focus();
 }
 
 // ---------- 状态栏字段（作者定义） ----------
@@ -234,7 +257,9 @@ function _lgSetStyle(style) {
   lgState.style = style;
   if (!lgStyles) return;
   lgStyles.querySelectorAll('.lg-style-btn').forEach((b) => {
-    b.classList.toggle('active', b.dataset.style === style);
+    const active = b.dataset.style === style;
+    b.classList.toggle('active', active);
+    b.setAttribute('aria-pressed', String(active));
   });
 }
 
@@ -248,14 +273,15 @@ function _lgAddNpcRow() {
   row.className = 'lg-npc-row';
   row.innerHTML = `
     <div class="lg-npc-grid">
-      <input class="lg-input lg-npc-name" type="text" maxlength="20" placeholder="名字" />
-      <input class="lg-input lg-npc-role" type="text" maxlength="20" placeholder="身份（如：酒肆老板娘）" />
+      <input class="lg-input lg-npc-name" type="text" maxlength="20" aria-label="配角名字" placeholder="名字" />
+      <input class="lg-input lg-npc-role" type="text" maxlength="20" aria-label="配角身份" placeholder="身份（如：酒肆老板娘）" />
     </div>
-    <textarea class="lg-textarea lg-npc-persona" maxlength="400"
+    <textarea class="lg-textarea lg-npc-persona" maxlength="400" aria-label="配角设定"
       placeholder="性格、口吻、与主角的关系"></textarea>
     <button class="lg-npc-del" type="button">移除此配角</button>`;
   row.querySelector('.lg-npc-del').addEventListener('click', () => row.remove());
   lgNpcs.appendChild(row);
+  row.querySelector('.lg-npc-name').focus();
 }
 
 function _lgCollectNpcs() {
@@ -267,6 +293,7 @@ function _lgCollectNpcs() {
 }
 
 async function createLegend() {
+  if (lgState.entering) return;
   const world = (lgWorld.value || '').trim();
   const heroName = (lgHeroName.value || '').trim();
   const npcs = _lgCollectNpcs();
@@ -287,8 +314,9 @@ async function createLegend() {
     if (new Set(fs).size !== fs.length) { toast(`${label}里有重名`); return; }
   }
 
-  lgCreateBtn.disabled = true;
-  if (lgStatus) lgStatus.textContent = '正在开篇……';
+  _lgSetEntering(true);
+  _lgSetSetupStatus('正在创建故事…');
+  let storyId;
   try {
     const r = await fetch('/persona/legend/create', {
       method: 'POST',
@@ -306,14 +334,30 @@ async function createLegend() {
     });
     const d = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(d.detail || ('HTTP ' + r.status));
-    if (lgStatus) lgStatus.textContent = '';
-    await startLegendGame(d.id, true);
+    storyId = d.id;
   } catch (e) {
-    if (lgStatus) lgStatus.textContent = '';
-    toast('创建失败：' + (e.message || e));
+    _lgSetSetupStatus(`创建失败：${e.message || e}`);
   } finally {
-    lgCreateBtn.disabled = false;
+    _lgSetEntering(false);
   }
+  if (storyId) {
+    _lgSetSetupStatus('');
+    await openLegendSave(storyId);
+  }
+}
+
+function _lgSetSetupStatus(text) {
+  lgStatus.textContent = text;
+  lgStatus.hidden = !text;
+}
+
+function _lgSetEntering(entering) {
+  lgState.entering = entering;
+  lgCreateBtn.disabled = entering;
+  lgSetupCancelBtn.disabled = entering;
+  lgBackBtn.disabled = entering || lgState.loading;
+  lgNewBtn.disabled = entering;
+  lgSaves.querySelectorAll('button').forEach(button => { button.disabled = entering; });
 }
 
 
@@ -322,31 +366,35 @@ async function createLegend() {
 // ============================================================
 
 async function openLegendSave(id) {
+  if (lgState.entering) return;
+  _lgSetEntering(true);
+  if (lgState.view === 'lobby') _lgSetLobbyStatus('正在打开故事…');
   try {
-    const r = await fetch(`/persona/legend/${encodeURIComponent(id)}`);
-    if (!r.ok) throw new Error('HTTP ' + r.status);
-    const save = await r.json();
-    lgState.save = save;
-    _lgEnterGame();
-    _lgRenderHistory();
-    // 已有剧情就滚到底；没有剧情（刚建好还没开局）则触发开场
-    if (!save.turns || !save.turns.length) {
-      await _lgRequest(null);
-    } else {
-      _lgScroll();
-    }
+    lgState.save = await _lgReadSave(id);
   } catch (e) {
-    toast('读取存档失败：' + (e.message || e));
+    if (lgState.view !== 'lobby') {
+      _lgShowStage('lobby');
+      await loadLegendSaves();
+    }
+    _lgSetLobbyStatus(`无法打开故事：${e.message || e}`, true);
+    return;
+  } finally {
+    _lgSetEntering(false);
   }
+  _lgSetLobbyStatus('');
+  _lgEnterGame();
+  _lgRenderHistory();
+  _lgScroll();
+  if (!lgState.save.turns?.length) await _lgRequest(null);
 }
 
-async function startLegendGame(id, fresh) {
+async function _lgReadSave(id) {
   const r = await fetch(`/persona/legend/${encodeURIComponent(id)}`);
-  if (!r.ok) throw new Error('HTTP ' + r.status);
-  lgState.save = await r.json();
-  _lgEnterGame();
-  lgTranscript.innerHTML = '';
-  await _lgRequest(null);   // 开局
+  if (!r.ok) {
+    const error = await r.json().catch(() => ({}));
+    throw new Error(error.detail || `HTTP ${r.status}`);
+  }
+  return await r.json();
 }
 
 function _lgEnterGame() {
@@ -355,12 +403,15 @@ function _lgEnterGame() {
   if (lgSceneBar && s) {
     const npcs = (s.npcs || []).map((n) => n.name).filter(Boolean);
     lgSceneBar.innerHTML =
-      `<span class="lg-scene-hero">${escapeHtml(s.protagonist_name || '')}</span>` +
+      `<strong class="lg-scene-hero">${escapeHtml(s.title || '未命名故事')}</strong>` +
+      `<span>你扮演 ${escapeHtml(s.protagonist_name || '主角')}</span>` +
       (npcs.length ? `<span class="lg-scene-npcs">配角：${escapeHtml(npcs.join('、'))}</span>` : '') +
       `<span class="lg-scene-style">${escapeHtml(LG_STYLE_LABELS[s.style] || '正剧')}</span>`;
   }
+  lgState.checkingSave = false;
+  lgAction.value = '';
+  _lgSetTurnStatus('');
   _lgSetBusy(false);
-  if (lgAction) lgAction.value = '';
   lgState.changed = null;      // 换局/续玩时不残留上一局的高亮
   _lgRenderStateBar();
 }
@@ -453,6 +504,7 @@ function _lgAppendAction(text) {
   div.innerHTML = `<span class="lg-action-tag">你</span>${escapeHtml(text)}`;
   lgTranscript.appendChild(div);
   _lgScroll();
+  return div;
 }
 
 // 行内切分：把一段正文里的「神情/动作」与「引号里的台词」各切成一个 span，
@@ -515,26 +567,55 @@ function _lgScroll() {
 
 function _lgSetBusy(busy) {
   lgState.loading = busy;
-  if (lgSendBtn) lgSendBtn.disabled = busy;
-  if (lgAction) lgAction.disabled = busy;
-  if (lgSendBtn) lgSendBtn.textContent = busy ? '…' : '行动';
+  lgBackBtn.disabled = busy || lgState.entering;
+  _lgUpdateComposer();
+}
+
+function _lgUpdateComposer() {
+  lgAction.disabled = lgState.loading || lgState.checkingSave || !lgState.save?.turns?.length;
+  lgSendBtn.disabled = lgAction.disabled || !lgAction.value.trim();
+  lgSendBtn.textContent = lgState.loading ? '生成中…' : '发送行动';
+}
+
+function _lgSetTurnStatus(text, retry = '') {
+  lgTurnStatus.textContent = text;
+  lgTurnFeedback.hidden = !text;
+  lgRetryOpeningBtn.hidden = !retry;
+  lgRetryOpeningBtn.dataset.retry = retry;
+  lgRetryOpeningBtn.textContent = retry === 'read' ? '重新读取进度' : '重试开场';
 }
 
 // 发一次请求（action 为 null = 开局）
 async function _lgRequest(action) {
   const s = lgState.save;
-  if (!s || lgState.loading) return;
+  if (!s || lgState.loading || lgState.checkingSave) return;
 
-  if (action) _lgAppendAction(action);
+  const echo = action ? _lgAppendAction(action) : null;
   _lgSetBusy(true);
+  _lgSetTurnStatus(action ? '正在续写…' : '正在生成开场…');
 
   // 流式容器：先插一个空壳，token 来了往里填
   const holder = document.createElement('div');
   holder.className = 'lg-narration lg-streaming';
-  holder.innerHTML = '<p class="lg-para lg-typing">……</p>';
   lgTranscript.appendChild(holder);
   _lgScroll();
-  lgState.streamText = '';
+  let narration = '';
+  let result = null;
+  let rejected = false;
+  let errorText = '';
+  const handleEvent = (event) => {
+    if (!event) return;
+    if (event.type === 'token') {
+      narration += event.content || '';
+      holder.innerHTML = _lgRenderNarration(narration);
+      _lgScroll();
+    } else if (event.type === 'error') {
+      rejected = true;
+      errorText = event.content || '这一轮生成失败，请重试。';
+    } else if (event.type === 'end') {
+      result = event;
+    }
+  };
 
   try {
     const resp = await fetch(`/persona/legend/${encodeURIComponent(s.id)}/act`, {
@@ -544,7 +625,8 @@ async function _lgRequest(action) {
     });
     if (!resp.ok) {
       const d = await resp.json().catch(() => ({}));
-      throw new Error(d.detail || ('HTTP ' + resp.status));
+      rejected = resp.status < 500;
+      throw new Error(d.detail || `HTTP ${resp.status}`);
     }
     const reader = resp.body.getReader();
     const decoder = new TextDecoder();
@@ -559,57 +641,68 @@ async function _lgRequest(action) {
         if (!line.startsWith('data: ')) continue;
         let data;
         try { data = JSON.parse(line.slice(6)); } catch (e) { continue; }
-        _lgHandleEvent(data, holder);
+        handleEvent(data);
       }
     }
     if (buffer.trim().startsWith('data: ')) {
-      try { _lgHandleEvent(JSON.parse(buffer.trim().slice(6)), holder); } catch (e) { /* ignore */ }
+      try { handleEvent(JSON.parse(buffer.trim().slice(6))); } catch (e) { /* ignore */ }
     }
   } catch (err) {
-    holder.innerHTML = `<p class="lg-para lg-error">${escapeHtml(err.message || String(err))}</p>`;
-  } finally {
-    holder.classList.remove('lg-streaming');
-    // 流式期间渲染的是「半截」，结束后用最终文本重渲染一次，保证 markdown 完整
-    if (lgState.streamText) {
-      holder.innerHTML = _lgRenderNarration(lgState.streamText);
-    }
-    lgState.streamText = '';
-    _lgSetBusy(false);
-    _lgScroll();
-    if (lgAction && !lgAction.disabled) lgAction.focus();
+    errorText = err.message || String(err);
   }
+  if (result && !rejected && result.legend_id === s.id) {
+    if (action) s.turns.push({ role: 'user', content: action });
+    s.turns.push({ role: 'narrator', content: narration });
+    s.turn_count = result.turns ?? s.turn_count;
+    if (result.state) s.state = result.state;
+    if (result.only) s.only = result.only;
+    lgState.changed = result.changed || null;
+    _lgRenderStateBar();
+    holder.classList.remove('lg-streaming');
+    holder.innerHTML = _lgRenderNarration(narration);
+    _lgSetTurnStatus('');
+  } else {
+    holder.remove();
+    echo?.remove();
+    if (action) lgAction.value = action;
+    lgState.checkingSave = !rejected;
+    if (rejected) {
+      _lgSetTurnStatus(errorText, action ? '' : 'opening');
+    } else {
+      _lgSetTurnStatus('连接中断，先读取存档确认进度。', 'read');
+    }
+  }
+  _lgSetBusy(false);
+  _lgScroll();
+  if (!lgAction.disabled && matchMedia('(pointer: fine) and (min-width: 561px)').matches) lgAction.focus();
 }
 
-function _lgHandleEvent(data, holder) {
-  if (!data || !data.type) return;
-  if (data.type === 'token') {
-    lgState.streamText += (data.content || '');
-    holder.innerHTML = _lgRenderNarration(lgState.streamText);
+async function _lgCheckSave() {
+  const previous = lgState.save;
+  const draft = lgAction.value;
+  _lgSetBusy(true);
+  _lgSetTurnStatus('正在读取已保存的进度…');
+  try {
+    const saved = await _lgReadSave(previous.id);
+    lgState.save = saved;
+    lgState.checkingSave = false;
+    lgState.changed = null;
+    _lgRenderHistory();
+    _lgRenderStateBar();
+    if (!saved.turns?.length) _lgSetTurnStatus('开场尚未保存，可以重新生成。', 'opening');
+    else _lgSetTurnStatus(draft ? '已读取存档。草稿仍在输入框，可以核对最后一轮再发送。' : '已读取存档。');
+  } catch (error) {
+    _lgSetTurnStatus('暂时无法读取已保存的进度。', 'read');
+  } finally {
+    _lgSetBusy(false);
     _lgScroll();
-    return;
-  }
-  if (data.type === 'end') {
-    if (data.legend_id && lgState.save && lgState.save.id === data.legend_id) {
-      // 后端已落盘，本地同步轮数以保持场景栏与列表一致
-      lgState.save.turn_count = data.turns || lgState.save.turn_count;
-      // 状态栏：后端带回整份最新值 + 这一轮真正改过的部分
-      if (data.state) lgState.save.state = data.state;
-      if (data.only) lgState.save.only = data.only;
-      lgState.changed = data.changed || null;
-      _lgRenderStateBar();
-    }
-    return;
-  }
-  if (data.type === 'error') {
-    holder.innerHTML = `<p class="lg-para lg-error">${escapeHtml(data.content || '出错了')}</p>`;
-    lgState.streamText = '';
   }
 }
 
 function sendLegendAction() {
+  if (lgAction.disabled) return;
   const text = (lgAction.value || '').trim();
   if (!text) { toast('先写点什么，替主角做个决定'); return; }
-  if (lgState.loading) return;
   lgAction.value = '';
   _lgRequest(text);
 }
@@ -619,18 +712,21 @@ function sendLegendAction() {
 // 事件绑定
 // ============================================================
 
-if (lgBackBtn) {
-  lgBackBtn.addEventListener('click', () => {
-    // 从设定页返回 = 回存档列表；从游戏里返回 = 也回列表（存档已落盘，不丢进度）
-    if (lgState.view === 'lobby') {
-      closeLegend();
-    } else {
-      _lgShowStage('lobby');
-      loadLegendSaves();
-    }
-  });
+function _lgGoBack() {
+  if (lgState.loading || lgState.entering) return;
+  if (lgState.view === 'lobby') closeLegend();
+  else {
+    _lgShowStage('lobby');
+    loadLegendSaves();
+  }
 }
+if (lgBackBtn) lgBackBtn.addEventListener('click', _lgGoBack);
 if (lgNewBtn) lgNewBtn.addEventListener('click', openLegendSetup);
+if (lgReloadSavesBtn) lgReloadSavesBtn.addEventListener('click', loadLegendSaves);
+if (lgRetryOpeningBtn) lgRetryOpeningBtn.addEventListener('click', () => {
+  if (lgRetryOpeningBtn.dataset.retry === 'read') _lgCheckSave();
+  else _lgRequest(null);
+});
 if (lgAddNpcBtn) lgAddNpcBtn.addEventListener('click', _lgAddNpcRow);
 if (lgAddStateFieldBtn) {
   lgAddStateFieldBtn.addEventListener('click',
@@ -654,6 +750,7 @@ if (lgStyles) {
 }
 if (lgSendBtn) lgSendBtn.addEventListener('click', sendLegendAction);
 if (lgAction) {
+  lgAction.addEventListener('input', _lgUpdateComposer);
   lgAction.addEventListener('keydown', (e) => {
     // 回车发送、Shift+回车换行（与对话输入框的手感保持一致）
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
@@ -665,8 +762,7 @@ if (lgAction) {
 if (legendView) {
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && !legendView.hidden) {
-      if (lgState.view === 'lobby') closeLegend();
-      else { _lgShowStage('lobby'); loadLegendSaves(); }
+      _lgGoBack();
     }
   });
 }

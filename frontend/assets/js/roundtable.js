@@ -25,21 +25,15 @@ const rtState = {
 
 function renderRoundtableChips() {
   const chars = state.characters || [];
-  const full = rtState.selected.size >= RT_MAX;
   rtChips.innerHTML = '';
   chars.forEach(ch => {
     const chip = document.createElement('button');
     chip.type = 'button';
-    const active = rtState.selected.has(ch.id);
-    // 选满后，未选中的人物禁用，避免超额
-    const disabled = full && !active;
-    chip.className = 'rt-chip' + (active ? ' active' : '') + (disabled ? ' disabled' : '');
+    chip.className = 'rt-chip';
     chip.dataset.charId = ch.id;
-    if (disabled) chip.setAttribute('disabled', 'true');
     chip.innerHTML = `
-      <span class="rt-chip-avatar">${escapeHtml(nameMark(ch.name))}</span>
-      <span>${escapeHtml(ch.name)}</span>
-      <span class="rt-chip-check">✓</span>`;
+      <span class="rt-chip-avatar" aria-hidden="true">${escapeHtml(nameMark(ch.name))}</span>
+      <span>${escapeHtml(ch.name)}</span>`;
     chip.addEventListener('click', () => toggleRtChip(ch.id));
     rtChips.appendChild(chip);
   });
@@ -47,6 +41,7 @@ function renderRoundtableChips() {
 }
 
 function toggleRtChip(id) {
+  if (rtState.loading) return;
   if (rtState.selected.has(id)) {
     rtState.selected.delete(id);
   } else {
@@ -56,14 +51,59 @@ function toggleRtChip(id) {
     }
     rtState.selected.add(id);
   }
-  rtChips.querySelectorAll('.rt-chip').forEach(c =>
-    c.classList.toggle('active', rtState.selected.has(c.dataset.charId)));
+  _rtSetSetupStatus('');
   updateRtStartBtn();
 }
 
 function updateRtStartBtn() {
   const n = rtState.selected.size;
-  rtStartBtn.disabled = rtState.loading || n < 2 || n > RT_MAX || !rtTopic.value.trim();
+  let hint = '';
+  if (!rtState.loading) {
+    if (state.characters.length < 2) {
+      hint = '暂时无法读取足够的与会者。请确认应用服务已启动，然后刷新页面。';
+    } else if (n < 2 || n > RT_MAX) {
+      hint = `请选择 2–${RT_MAX} 位与会者。`;
+    } else if (!rtTopic.value.trim()) {
+      hint = '填好议题后即可开始。';
+    }
+  }
+  rtStartBtn.disabled = rtState.loading || Boolean(hint);
+  const hintEl = document.getElementById('rtStartHint');
+  if (hintEl) {
+    hintEl.textContent = hint;
+    hintEl.hidden = !hint;
+  }
+  const count = document.getElementById('rtCount');
+  if (count) count.textContent = `已选 ${n} 位`;
+  Array.from(rtChips.children).forEach(chip => {
+    const active = rtState.selected.has(chip.dataset.charId);
+    chip.disabled = rtState.loading || (n >= RT_MAX && !active);
+    chip.classList.toggle('active', active);
+    chip.classList.toggle('disabled', chip.disabled);
+    chip.setAttribute('aria-pressed', String(active));
+  });
+  _rtSyncSetupChoices();
+  _rtUpdateResumeEntry();
+}
+
+function _rtSyncSetupChoices() {
+  for (const group of [rtRounds, rtPicker]) {
+    group?.querySelectorAll('.rt-round-btn').forEach(button => {
+      const active = group === rtRounds
+        ? Number(button.dataset.rounds) === rtState.rounds
+        : button.dataset.picker === rtState.picker;
+      button.classList.toggle('active', active);
+      button.setAttribute('aria-pressed', String(active));
+      button.disabled = rtState.loading;
+    });
+  }
+}
+
+function _rtSetSetupStatus(text) {
+  const status = document.getElementById('rtSetupStatus');
+  if (!status) return;
+  status.textContent = text;
+  status.hidden = !text;
 }
 
 function _rtSavedSession() {
@@ -84,11 +124,19 @@ function _rtRememberSession(sessionId, topic, status = 'running') {
 function _rtUpdateResumeEntry() {
   const entry = document.getElementById('rtResumeEntry');
   const label = document.getElementById('rtResumeLabel');
+  const status = document.getElementById('rtResumeStatus');
   const button = document.getElementById('rtResumeBtn');
   const saved = _rtSavedSession();
   if (entry) entry.hidden = !saved;
-  if (label && saved) label.textContent = saved.topic ? `上次会议：${saved.topic}` : '上次会议已保留';
-  if (button) button.textContent = saved && saved.status === 'completed' ? '查看上次会议' : '继续会议';
+  if (label && saved) label.textContent = saved.topic || '上次会议';
+  if (status) {
+    const labels = { waiting: '等待你选择发言者', running: '进度保存在服务端', interrupted: '上次生成中断', completed: '会议已结束' };
+    status.textContent = saved ? labels[saved.status] || '上次会议已保留' : '';
+  }
+  if (button) {
+    button.textContent = saved?.status === 'completed' ? '查看上次会议' : '继续会议';
+    button.disabled = rtState.loading;
+  }
 }
 
 function openRoundtable() {
@@ -104,6 +152,7 @@ function openRoundtable() {
   _rtAskResolve(null);
   _rtRecoveryResolve(null);
   _rtStageReset();
+  _rtSetSetupStatus('');
   if (rtTranscript) rtTranscript.innerHTML = '';
   if (rtSummary) { rtSummary.hidden = true; rtSummary.innerHTML = ''; }
   _rtUpdateResumeEntry();
@@ -226,10 +275,6 @@ function _rtApplySnapshot(snapshot) {
   rtTopic.value = snapshot.topic || '';
   rtState.selected = new Set(rtState._speakers.map(s => s.id));
   renderRoundtableChips();
-  if (rtRounds) rtRounds.querySelectorAll('.rt-round-btn').forEach(button =>
-    button.classList.toggle('active', Number(button.dataset.rounds) === rtState.rounds));
-  if (rtPicker) rtPicker.querySelectorAll('.rt-round-btn').forEach(button =>
-    button.classList.toggle('active', button.dataset.picker === rtState.picker));
   _rtRememberSession(rtState.sessionId, snapshot.topic, snapshot.status);
   _rtStageBuild(rtState._speakers, rtState.picker, snapshot.topic);
   rtTranscript.innerHTML = '';
@@ -401,19 +446,29 @@ function _rtAskShow(request, error = '') {
       rtAskList.appendChild(card);
     });
     const title = document.getElementById('rtAskTitle');
-    if (title) title.textContent = candidates.length ? '请缨已齐，你想先听谁？' : '本轮无人请缨';
+    if (title) title.textContent = candidates.length ? '下一位由你决定' : '本轮无人请缨';
+    const round = document.getElementById('rtAskRound');
+    if (round) {
+      round.hidden = !request.round;
+      round.textContent = request.round ? `第 ${request.round} 轮交锋` : '';
+    }
     const hint = document.getElementById('rtAskHint');
-    if (hint) hint.textContent = candidates.length ? '阅读后点将，或结束讨论。' : '可查看各位的回执，再点击结束讨论。';
+    if (hint) hint.textContent = candidates.length ? '稍后继续会保留当前回执。' : '可以查看各位的回执，再结束讨论。';
     const errorEl = document.getElementById('rtAskError');
     if (errorEl) { errorEl.textContent = error; errorEl.hidden = !error; }
     if (rtAskCancel) rtAskCancel.disabled = false;
     rtAsk.hidden = false;
     rtState._askResolve = resolve;
+    if (!rtAsk.open) rtAsk.showModal?.();
+    title?.focus?.();
   });
 }
 
 function _rtAskResolve(id) {
-  if (rtAsk && !rtAsk.hidden) rtAsk.hidden = true;
+  if (rtAsk && !rtAsk.hidden) {
+    if (rtAsk.open) rtAsk.close();
+    rtAsk.hidden = true;
+  }
   const r = rtState._askResolve;
   rtState._askResolve = null;
   if (r) r(id);
@@ -531,7 +586,7 @@ async function resumeRoundtable() {
   if (!saved) return;
   const runId = ++rtState._runId;
   rtState.loading = true;
-  rtStartBtn.disabled = true;
+  updateRtStartBtn();
   rtTopic.disabled = true;
   rtState.sessionId = saved.session_id;
   _rtAskResolve(null);
@@ -615,8 +670,9 @@ async function startRoundtable() {
   const sessionId = crypto.randomUUID();
   const runId = ++rtState._runId;
   rtState.loading = true;
-  rtStartBtn.disabled = true;
+  updateRtStartBtn();
   rtTopic.disabled = true;
+  _rtSetSetupStatus('正在创建会议…');
   rtTranscript.innerHTML = '';
   rtState._current = null;
   rtState._bar = null;
@@ -637,6 +693,7 @@ async function startRoundtable() {
     rounds: rtState.rounds,
     picker: rtState.picker,
   };
+  let setupError = '';
   try {
     const resp = await fetch('/persona/roundtable', {
       method: 'POST',
@@ -663,6 +720,8 @@ async function startRoundtable() {
         }
       }
       rtState.sessionId = null;
+      setupError = `未能开始争鸣。 ${err.message}`;
+      return;
     } else if (rtState.sessionId) {
       await _rtRecoverSession(rtState.sessionId, runId, `连接中断：${err.message || String(err)}`);
       return;
@@ -680,6 +739,7 @@ async function startRoundtable() {
       _rtAskResolve(null);
       rtState.loading = false;
       rtTopic.disabled = false;
+      _rtSetSetupStatus(setupError);
       updateRtStartBtn();
       _rtFinalizeCurrent();
     }
@@ -979,22 +1039,29 @@ function _rtRenderSummary(d) {
 // ============================================================
 // 事件绑定
 // ============================================================
-// 「争鸣」没有独立入口按钮：入口是首页分区层的第三张卡
-// （.zone-card[data-mode=roundtable]），由 home.js 直接调 openRoundtable()。
 function leaveRoundtable() {
   closeRoundtable();
-  // 争鸣是从首页分区层直接进入的，返回就回到分区选择
+  // 关闭争鸣后，将焦点还给首页入口。
   if (homeView.classList.contains('hidden')) {
     showHome();
   } else {
-    homeStage('zone');
+    homeView.inert = false;
+    homeStage('intro');
+    document.getElementById('roundtableEntryBtn')?.focus({ preventScroll: true });
   }
 }
 if (rtBackBtn) rtBackBtn.addEventListener('click', leaveRoundtable);
 const rtAskLeaveBtn = document.getElementById('rtAskLeaveBtn');
 if (rtAskLeaveBtn) rtAskLeaveBtn.addEventListener('click', leaveRoundtable);
+if (rtAsk) rtAsk.addEventListener('cancel', (e) => {
+  e.preventDefault();
+  leaveRoundtable();
+});
 if (rtStartBtn) rtStartBtn.addEventListener('click', startRoundtable);
-if (rtTopic) rtTopic.addEventListener('input', updateRtStartBtn);
+if (rtTopic) rtTopic.addEventListener('input', () => {
+  _rtSetSetupStatus('');
+  updateRtStartBtn();
+});
 if (rtAskCancel) rtAskCancel.addEventListener('click', () => _rtAskResolve('__end__'));
 const rtResumeBtn = document.getElementById('rtResumeBtn');
 if (rtResumeBtn) rtResumeBtn.addEventListener('click', resumeRoundtable);
@@ -1006,11 +1073,11 @@ if (rtRounds) rtRounds.addEventListener('click', (e) => {
   const btn = e.target.closest('.rt-round-btn');
   if (!btn) return;
   rtState.rounds = parseInt(btn.dataset.rounds, 10) || 3;
-  rtRounds.querySelectorAll('.rt-round-btn').forEach(b => b.classList.toggle('active', b === btn));
+  _rtSyncSetupChoices();
 });
 if (rtPicker) rtPicker.addEventListener('click', (e) => {
   const btn = e.target.closest('.rt-round-btn');
   if (!btn) return;
   rtState.picker = btn.dataset.picker === 'agent' ? 'agent' : 'user';
-  rtPicker.querySelectorAll('.rt-round-btn').forEach(b => b.classList.toggle('active', b === btn));
+  _rtSyncSetupChoices();
 });

@@ -665,19 +665,27 @@ async def run_chat_agent(
         llm = get_chat_llm(**_llm_kwargs)
         llm_with_tools = llm.bind_tools([tool])
 
-        messages = build_direct_messages(
-            query,
-            history=history,
-            character_role_prompt=character_role_prompt,
-            session_id=session_id,
-            context=None,  # 资料由工具按需带进来，不再预先注入
-            zone=zone,
-            post_history_directive=state.get("post_history_directive"),
-            user_memory=state.get("user_memory"),
-        )
-        # 检索纪律压在最末一位：必须在用户提问之前插入——build_direct_messages
-        # 返回的列表末尾已经是 user 消息，append 到列表尾部等于放到提问之后，白搭。
-        messages.insert(len(messages) - 1, ("system", _AGENT_SEARCH_DISCIPLINE))
+        tool_messages = []
+        tool_chars = 0
+
+        def assemble_messages() -> list:
+            # 当前工具往返是本题的依据，先为它预留空间，再装入此前的对话。
+            prompt = build_direct_messages(
+                query,
+                history=history,
+                character_role_prompt=character_role_prompt,
+                session_id=session_id,
+                zone=zone,
+                post_history_directive=state.get("post_history_directive"),
+                user_memory=state.get("user_memory"),
+                episode_memory=state.get("episode_memory"),
+                persona_messages=state.get("persona_messages"),
+                reserved_chars=len(_AGENT_SEARCH_DISCIPLINE) + tool_chars,
+            )
+            prompt.insert(len(prompt) - 1, ("system", _AGENT_SEARCH_DISCIPLINE))
+            return prompt + tool_messages
+
+        messages = assemble_messages()
         stage_mark("prompt_ms", (time.perf_counter() - _t_enter) * 1000)
 
         rounds = max(1, int(getattr(settings, "tool_max_rounds", 2)))
@@ -716,13 +724,17 @@ async def run_chat_agent(
 
             used_tool = True
             print(f"[Chat Agent] 第 {round_idx + 1} 轮：模型请求检索 {len(calls)} 次")
-            messages.append(AIMessage(content=text, tool_calls=calls))
+            tool_messages.append(AIMessage(content=text, tool_calls=calls))
+            tool_chars += len(text) + len(str(calls))
             for call in calls:
                 _t_tool = time.perf_counter()
                 result = await _invoke_tool(tool, call)
                 _retrieve_ms += (time.perf_counter() - _t_tool) * 1000
                 retrieval_calls += 1
-                messages.append(ToolMessage(content=result, tool_call_id=call["id"]))
+                tool_messages.append(ToolMessage(content=result, tool_call_id=call["id"]))
+                tool_chars += len(result)
+            if use_tools:
+                messages = assemble_messages()
         if _retrieve_ms:
             stage_mark("retrieve_ms", _retrieve_ms)
 
@@ -757,6 +769,8 @@ async def run_chat_agent(
                 post_history_directive=state.get("post_history_directive"),
                 sampling=state.get("sampling"),
                 user_memory=state.get("user_memory"),
+                episode_memory=state.get("episode_memory"),
+                persona_messages=state.get("persona_messages"),
             )
             answer = (answer or "").strip()
             if _round_tokens:

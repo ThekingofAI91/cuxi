@@ -88,6 +88,7 @@ from scenes.persona_chat.config import persona_chat_config
 # 酒馆式提示词装配器（人设 + 性格 + 场景 + 世界书 + 示例对话 + 分区语气 + 后历史指令）
 from scenes.persona_chat.prompt_builder import (
     build_character_prompt,
+    build_persona_messages,
     build_post_history_directive,
     has_tavern_components,
     compose_lorebook_scan_text,
@@ -1232,9 +1233,20 @@ async def persona_query_endpoint(http_request: Request, request: PersonaQueryReq
                 # 酒馆式装配：人设 + 性格 + 场景 + 世界书命中词条 + 示例对话（+ 娱乐区语气指令）
                 # 世界书扫描范围 = 本轮消息 + 最近几轮对话（接住"我们刚才聊的那个XX"类指代）
                 _scan_text = compose_lorebook_scan_text(request.query, history)
+                # 一对一走分条装配：示例对话成为真正的 user/assistant 消息（酒馆式）。
+                # character_role_prompt 仍一并传入——兜底路径与检索纪律等逻辑引用它，
+                # 且 persona_messages 缺失时（解析失败等）自动退回单条 system。
                 _role_prompt = build_character_prompt(
                     character, query=request.query, scan_text=_scan_text
                 )
+                try:
+                    _persona_messages = build_persona_messages(
+                        character, query=request.query,
+                        scan_text=_scan_text, has_history=bool(history),
+                    )
+                except Exception as _pb:
+                    print(f"[Persona Query] 分条装配失败，退回单条 system: {_pb}")
+                    _persona_messages = None
 
                 # 检索力度不由 API 层预判分区：改由 chat_agent 的
                 # search_library 工具入参 strong 在运行时决定——模型按请求性质选
@@ -1248,12 +1260,21 @@ async def persona_query_endpoint(http_request: Request, request: PersonaQueryReq
                 # 用户长期记忆：登录用户跨会话记住背景/偏好/关注主题（匿名不建）
                 _user_key = f"u:{_user['id']}" if _user else None
                 _memory_block = ""
+                _episode_block = ""
                 if _user_key and settings.memory_enabled:
                     try:
                         from src.core.memory import retrieve_memory_block
                         _memory_block = await retrieve_memory_block(_user_key, request.query)
                     except Exception as _me:
                         print(f"[Memory] 记忆检索失败（忽略）: {_me}")
+                    # 往事：用户和这位人物之间发生过的事，按人物隔离召回
+                    try:
+                        from src.core.memory import retrieve_episode_block
+                        _episode_block = await retrieve_episode_block(
+                            _user_key, character_id, request.query
+                        )
+                    except Exception as _ee:
+                        print(f"[Memory] 往事召回失败（忽略）: {_ee}")
 
                 initial_state: AgentState = {
                     "query": request.query,
@@ -1268,6 +1289,7 @@ async def persona_query_endpoint(http_request: Request, request: PersonaQueryReq
                     "next_agent": None,
                     "error": None,
                     "character_role_prompt": _role_prompt,
+                    "persona_messages": _persona_messages,
                     "enable_verification": character.enable_verification,
                     # 后历史指令：历史之后再钉一次角色，防长对话漂移
                     "post_history_directive": build_post_history_directive(
@@ -1277,6 +1299,7 @@ async def persona_query_endpoint(http_request: Request, request: PersonaQueryReq
                     "sampling": _sampling_for(character),
                     "zone": character.zone,
                     "user_memory": _memory_block,
+                    "episode_memory": _episode_block,
                     "stream_callback": stream_callback,
                 }
 
@@ -1305,14 +1328,16 @@ async def persona_query_endpoint(http_request: Request, request: PersonaQueryReq
                         "graph_used": bool(accumulated.get("graph_used", False)),
                         "doc_map": _build_doc_map(accumulated.get("retrieved_docs", []) or []),
                     })
-                    # 用户长期记忆提取：回答返回后异步执行（不占用户等待时间）
+                    # 记忆提取改为「停顿触发」：每轮回答后只攒轮次、重置 5 分钟倒计时，
+                    # 用户停下 5 分钟才把这批对话一次性交给提取。聊 10 轮 = 2 次调用
+                    # 而不是 20 次。同一会话内人物靠对话历史就能看到前面的轮次，
+                    # 停顿前没提取不影响体验（详见 src/core/memory_debounce.py）。
                     if _user_key and settings.memory_enabled:
-                        from src.core.memory import extract_and_store as _mem_extract
-                        _mt = asyncio.create_task(
-                            _mem_extract(_user_key, request.query, answer)
+                        from src.core.memory_debounce import get_debouncer
+                        get_debouncer().schedule(
+                            _user_key, character_id, character.name,
+                            request.query, answer,
                         )
-                        _MEMORY_TASKS.add(_mt)
-                        _mt.add_done_callback(_MEMORY_TASKS.discard)
                 if answer and not history_before and not request.regenerate:
                     # 只存回放需要的字段；不保留整段检索原文，也不共享可变列表。
                     _ANSWER_CACHE[cache_key] = (

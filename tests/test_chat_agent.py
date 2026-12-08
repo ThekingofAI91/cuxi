@@ -180,6 +180,32 @@ def test_strong_true_runs_full_pipeline_with_citation_rule(monkeypatch):
     assert tool_msgs and "【引用标注】" in tool_msgs[0].content
 
 
+def test_search_result_uses_prompt_space_before_older_history(monkeypatch):
+    monkeypatch.setattr(rt, "_DIRECT_INPUT_CHARS", 3_000)
+    previous_turn = ("上轮问题", "上轮长回答" * 210)
+    evidence = "本轮检索证据" * 315
+
+    async def fake_tool(tool, call):
+        return evidence
+
+    monkeypatch.setattr(sa, "_invoke_tool", fake_tool)
+    llm = _patch_llm(monkeypatch, ScriptedLLM([
+        _search_round('{"query": "格物致知"}'),
+        [_text("这是根据本轮资料给出的回答。")],
+    ]))
+    state = _base_state(history=[previous_turn])
+
+    asyncio.run(sa.run_chat_agent(state))
+
+    assert ("user", previous_turn[0]) in llm.seen_messages[0]
+    assert ("user", previous_turn[0]) not in llm.seen_messages[1]
+    assert ("assistant", previous_turn[1]) not in llm.seen_messages[1]
+    assert ("user", state["query"]) in llm.seen_messages[1]
+    tool_message = llm.seen_messages[1][-1]
+    assert isinstance(tool_message, ToolMessage)
+    assert tool_message.content == evidence
+
+
 def test_strong_false_runs_light_pipeline_with_memory_wording(monkeypatch):
     """strong=false → 轻量档；工具返回值走"你记得的事"话术、不带来源"""
     cap: dict = {}

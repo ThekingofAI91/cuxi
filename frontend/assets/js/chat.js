@@ -15,17 +15,17 @@ const AGENT_STEP_LABELS = {
 // 酒馆式开场白气泡：角色先开口，进对话即见。
 // 这是角色卡里写死的一句话，不走 LLM、不入库、不进入对话历史，纯粹消除"空白页"的出戏感。
 function openingBubbleHTML(text) {
-  const icon = getAssistantIcon();
+  const character = currentChar();
+  const name = character?.name || '对话';
+  const hasPrint = ['jung', 'wangyangming', 'adler', 'fengge', 'zhangxuefeng'].includes(character?.id);
   return `
-    <div class="message-group msg-animate">
-      <div class="message-row">
-        <div class="avatar assistant">${icon}</div>
-        <div class="message-content">
-          <div class="md-body">${renderMarkdownLite(text)}</div>
-          <div class="message-ts">${formatTime()}</div>
-        </div>
+    <section class="chat-opening msg-animate" aria-labelledby="chatOpeningName">
+      <div class="chat-opening-copy">
+        <h1 id="chatOpeningName">${escapeHtml(name)}</h1>
+        <div class="chat-opening-quote md-body">${renderMarkdownLite(text)}</div>
       </div>
-    </div>`;
+      ${hasPrint ? '<div class="chat-opening-print" aria-hidden="true"></div>' : ''}
+    </section>`;
 }
 
 function renderMessages() {
@@ -670,10 +670,38 @@ queryInput.addEventListener('input', () => {
 newChatBtn.addEventListener('click', () => { newConversation(); closeSidebar(); });
 
 // 移动端侧栏
-function openSidebar() { sidebar.classList.add('open'); sidebarMask.classList.add('show'); }
-function closeSidebar() { sidebar.classList.remove('open'); sidebarMask.classList.remove('show'); }
-document.getElementById('menuBtn').addEventListener('click', openSidebar);
+const mobileSidebar = window.matchMedia('(max-width: 900px)');
+const sidebarMenuButton = document.getElementById('menuBtn');
+const sidebarMainArea = document.getElementById('mainArea');
+
+function openSidebar() {
+  if (!mobileSidebar.matches) return;
+  sidebar.inert = false;
+  sidebar.classList.add('open');
+  sidebarMask.classList.add('show');
+  sidebarMenuButton.setAttribute('aria-expanded', 'true');
+  newChatBtn.focus();
+  sidebarMainArea.inert = true;
+}
+
+function closeSidebar() {
+  const restoreFocus = mobileSidebar.matches && sidebar.contains(document.activeElement);
+  sidebarMainArea.inert = false;
+  sidebar.classList.remove('open');
+  sidebarMask.classList.remove('show');
+  sidebarMenuButton.setAttribute('aria-expanded', 'false');
+  if (restoreFocus) sidebarMenuButton.focus();
+  sidebar.inert = mobileSidebar.matches;
+}
+
+sidebarMenuButton.setAttribute('aria-controls', sidebar.id);
+sidebarMenuButton.addEventListener('click', openSidebar);
 sidebarMask.addEventListener('click', closeSidebar);
+sidebar.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && sidebar.classList.contains('open')) closeSidebar();
+});
+mobileSidebar.addEventListener('change', closeSidebar);
+closeSidebar();
 // 历史注记：这里曾有一行 querySelector('.brand').addEventListener——.brand 元素在某次
 // 改版中被移除后，null.addEventListener 在脚本加载时抛 TypeError，导致其后所有绑定
 // （含返回按钮）从未执行。死绑定已删，勿再引用不存在的 .brand。

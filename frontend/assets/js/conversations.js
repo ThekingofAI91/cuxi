@@ -3,6 +3,8 @@
 // ============================================================
 function updateEmptyState() {
   const char = currentChar();
+  const workspace = chatScroll.closest('.app-layout');
+  if (workspace) workspace.dataset.chatCharacter = char?.id || '';
   if (heroAvatar) heroAvatar.textContent = nameMark(char?.name);
   if (heroMono) heroMono.textContent = nameMark(char?.name);
   if (heroName) heroName.textContent = char?.name || '对话';

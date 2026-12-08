@@ -89,6 +89,7 @@ async def persona_eval_endpoint(request: EvalQueryRequest):
             from src.retrieval.stitch import with_continuation as _stitch_agent
             from scenes.persona_chat.prompt_builder import (
                 build_post_history_directive as _build_post_history_directive,
+                build_persona_messages as _build_persona_messages,
                 compose_lorebook_scan_text as _compose_lorebook_scan_text,
             )
 
@@ -98,6 +99,12 @@ async def persona_eval_endpoint(request: EvalQueryRequest):
                 "history": eval_history,
                 "zone": getattr(character, "zone", "education"),
                 "character_role_prompt": build_character_prompt(character, query=request.query),
+                # 酒馆式分条装配，与线上 routes.py 同口径
+                "persona_messages": _build_persona_messages(
+                    character, query=request.query,
+                    scan_text=_compose_lorebook_scan_text(request.query, eval_history),
+                    has_history=bool(eval_history),
+                ),
                 "stream_callback": None,
                 # 以下三项与线上 routes.py:1236-1259 同口径，否则生成分布与线上不同：
                 # sampling 是按角色配的采样覆盖（温度等），空 dict 会退回全局默认
@@ -114,6 +121,7 @@ async def persona_eval_endpoint(request: EvalQueryRequest):
                 # 单轮题 eval_history 为空 → 与线上「首轮无历史」一致；
                 # 多轮题带上前几轮 → 走线上同一套 build_history_aware_query + 历史注入
                 "user_memory": "",
+                "episode_memory": "",
                 "route_history": [],
                 "retrieved_docs": [],
                 "analysis": "",

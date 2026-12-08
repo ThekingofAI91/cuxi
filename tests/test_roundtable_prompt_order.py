@@ -48,12 +48,13 @@ def _build(*, is_opening: bool):
 
 
 def test_identity_is_first_message():
-    """第一条必须是身份：人设正文 + 示例对话。"""
+    """第一条是身份，示例作为独立消息传入。"""
     messages = _build(is_opening=False)
     role, content = messages[0]
     assert role == "system"
     assert "卡尔·古斯塔夫·荣格" in content
-    assert "{{user}}" in content  # 示例对话随人设一起在最前
+    assert "{{user}}" not in content
+    assert any(role == "assistant" and content for role, content in messages)
 
 
 def test_debate_rules_are_last_system_message():
@@ -75,7 +76,7 @@ def test_language_anchor_sits_after_transcript_and_before_task():
     assert transcript < anchor < task
     assert messages[transcript][0] == "user"
     assert messages[anchor][0] == "system"
-    assert "{{user}}" in messages[anchor][1]
+    assert "延续前面示例" in messages[anchor][1]
 
 
 def test_opening_has_no_anchor_and_no_transcript():
@@ -88,10 +89,13 @@ def test_opening_has_no_anchor_and_no_transcript():
 
 
 def test_message_roles_order():
-    """可信后历史指令实际位于引用记录之后。"""
+    """示例按整对消息放在记录前，后历史指令保留在记录后。"""
     messages = _build(is_opening=False)
+    history = next(i for i, (_, content) in enumerate(messages) if "【完整发言记录" in content)
     roles = [role for role, _ in messages]
-    assert roles == ["system", "user", "system", "user"]
+    assert roles[:2] == ["system", "system"]
+    assert roles[2:history] == ["user", "assistant"] * ((history - 2) // 2)
+    assert roles[history:] == ["user", "system", "user"]
 
 
 def test_skill_edits_update_anchor_and_post_history_without_python_fallback(tmp_path, monkeypatch):

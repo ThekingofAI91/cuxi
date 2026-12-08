@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import argparse
+import array
 import asyncio
 import io
 import json
@@ -26,6 +27,7 @@ import re
 import shutil
 import subprocess
 import sys
+import wave
 from pathlib import Path
 
 import edge_tts
@@ -214,58 +216,65 @@ def make_portrait(path: Path, tint: str, size: tuple[int, int] = (560, 820)) -> 
     img.save(path)
 
 
-def make_mandala(workdir: Path, size: int = 760, frames: int = 180, fps: int = 30) -> None:
-    """
-    生成一段无缝循环的同心环动画，代替跑酷视频。
+# ---------------------------------------------------------------- 音频
 
-    选它的三个理由：不用素材、没有版权、循环周期可控（第 0 帧和第 frames 帧重合）。
-    帧不落盘，直接以 PNG 流灌进 ffmpeg —— 180 张临时图既没必要存，删起来还慢。
-    """
-    bg = hex_to_rgb("#14110B")
-    rings = 8
-
-    proc = subprocess.Popen(
-        [FFMPEG, "-y", "-f", "image2pipe", "-framerate", str(fps), "-i", "-",
-         "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18", "mandala.mp4"],
-        cwd=workdir, stdin=subprocess.PIPE,
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+def audio_levels(mp3: Path, workdir: Path, fps: int, sr: int = 8000) -> list[float]:
+    """每帧一个音量值，给中间那个环做呼吸。取 RMS 压到 0~1。"""
+    wav = workdir / "_lvl.wav"
+    subprocess.run(
+        [FFMPEG, "-y", "-i", str(mp3), "-ac", "1", "-ar", str(sr), "-f", "wav", str(wav)],
+        check=True, capture_output=True,
     )
-    assert proc.stdin is not None
+    with wave.open(str(wav)) as fh:
+        raw = fh.readframes(fh.getnframes())
+    wav.unlink(missing_ok=True)
 
-    try:
-        for fi in range(frames):
-            t = fi / frames
-            img = Image.new("RGB", (size, size), bg)
-            draw = ImageDraw.Draw(img)
-            cx = cy = size / 2
+    data = array.array("h", raw)
+    step = max(1, sr // fps)
+    levels: list[float] = []
+    for i in range(0, max(0, len(data) - step), step):
+        chunk = data[i:i + step]
+        power = sum(v * v for v in chunk) / len(chunk)
+        levels.append(min(1.0, (power ** 0.5) / 2600.0))
+    return levels
 
-            for ring in range(rings):
-                radius = size * 0.055 + ring * size * 0.058
-                count = 10 + ring * 4
-                speed = (0.6 if ring % 2 == 0 else -0.9) * (1 + ring * 0.18)
-                angle0 = t * 2 * math.pi * speed
-                base = 150 - ring * 7
-                col = (max(40, base), max(36, base - 10), max(28, base - 22))
-                dot = max(3.2, 7.0 - ring * 0.34)
-                for k in range(count):
-                    a = angle0 + 2 * math.pi * k / count
-                    x = cx + radius * math.cos(a)
-                    y = cy + radius * math.sin(a)
-                    draw.ellipse([x - dot, y - dot, x + dot, y + dot], fill=col)
 
-            pulse = size * 0.042 + size * 0.011 * math.sin(t * 2 * math.pi)
-            draw.ellipse([cx - pulse, cy - pulse, cx + pulse, cy + pulse],
-                         outline=(150, 138, 118), width=2)
+def make_bed(workdir: Path, duration: float) -> None:
+    """
+    配乐：三个低频正弦加一层粉噪，用 tremolo 做缓慢起伏。
 
-            buf = io.BytesIO()
-            img.save(buf, format="PNG")
-            proc.stdin.write(buf.getvalue())
-    finally:
-        proc.stdin.close()
-        proc.wait()
+    不用现成音乐库：版权是雷，而且罐头氛围音一听就是罐头。
+    55 / 82.5 / 110Hz 正好是 A1 和它的五度、八度，堆出来是嗡鸣而不是旋律，
+    不抢人声，只把「一间安静的房间」垫出来。
+    """
+    d = f"{duration:.2f}"
+    fade_out_at = max(0.0, duration - 5.0)
+    subprocess.run([
+        FFMPEG, "-y",
+        "-f", "lavfi", "-i", f"sine=frequency=55:duration={d}",
+        "-f", "lavfi", "-i", f"sine=frequency=82.5:duration={d}",
+        "-f", "lavfi", "-i", f"sine=frequency=110:duration={d}",
+        "-f", "lavfi", "-i", f"anoisesrc=color=pink:duration={d}:amplitude=0.5",
+        "-filter_complex",
+        "[0]volume='0.34*(0.55+0.45*sin(2*PI*t/32))':eval=frame[a];"
+        "[1]volume='0.26*(0.62+0.38*sin(2*PI*t/27+1.9))':eval=frame[b];"
+        "[2]volume='0.15*(0.70+0.30*sin(2*PI*t/41+3.4))':eval=frame[c];"
+        "[3]volume=0.05,lowpass=f=380,highpass=f=60[d];"
+        "[a][b][c][d]amix=inputs=4:normalize=0,"
+        f"afade=t=in:st=0:d=4,afade=t=out:st={fade_out_at:.2f}:d=5[out]",
+        "-map", "[out]", "-ac", "1", "bed.wav",
+    ], cwd=workdir, check=True, capture_output=True)
 
-    if proc.returncode != 0:
-        raise RuntimeError("背景动画编码失败")
+
+def mix_audio(workdir: Path) -> None:
+    """人声原样，配乐压到 0.16。normalize=0 必须加，否则 amix 会把两边都除以二。"""
+    subprocess.run([
+        FFMPEG, "-y", "-i", "voice.mp3", "-i", "bed.wav",
+        "-filter_complex",
+        "[0:a]volume=1.0[v];[1:a]volume=0.16[b];"
+        "[v][b]amix=inputs=2:duration=first:normalize=0[a]",
+        "-map", "[a]", "-c:a", "aac", "-b:a", "160k", "mix.m4a",
+    ], cwd=workdir, check=True, capture_output=True)
 
 
 def write_ass(cues: list[dict], script: dict, path: Path, width: int, height: int) -> None:
@@ -303,39 +312,55 @@ def write_ass(cues: list[dict], script: dict, path: Path, width: int, height: in
     path.write_text("\n".join(lines) + "\n", encoding="utf-8-sig")
 
 
-def compose(workdir: Path, script: dict, duration: float, out_name: str) -> None:
-    width, height = script.get("resolution", [1920, 1080])
-    portrait_h = int(height * 0.62)
-    mandala = int(height * 0.70)
-    side = int(width * 0.047)
-    top = int(height * 0.17)
+def render_video(base, cues: list[dict], levels: list[float], duration: float,
+                 workdir: Path, fps: int = 30) -> None:
+    """逐帧渲染，PNG 流直接灌给 ffmpeg。不再用 overlay 拼图。"""
+    import frame_design
 
-    filter_complex = (
-        f"[1:v]scale=-1:{portrait_h}[lp];"
-        f"[2:v]scale=-1:{portrait_h}[rp];"
-        f"[3:v]scale={mandala}:{mandala}[md];"
-        f"[0:v][lp]overlay={side}:{top}[bg1];"
-        f"[bg1][rp]overlay=W-w-{side}:{top}[bg2];"
-        f"[bg2][md]overlay=(W-w)/2:(H-h)/2[bg3];"
-        f"[bg3]ass=subs.ass[v]"
+    total = int(duration * fps)
+    proc = subprocess.Popen(
+        [FFMPEG, "-y",
+         "-f", "image2pipe", "-framerate", str(fps), "-i", "-",
+         "-i", "mix.m4a",
+         "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p",
+         "-c:a", "aac", "-b:a", "160k",
+         "-shortest", "-movflags", "+faststart",
+         "episode.mp4"],
+        cwd=workdir, stdin=subprocess.PIPE,
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
+    assert proc.stdin is not None
 
-    cmd = [
-        FFMPEG, "-y",
-        "-f", "lavfi", "-i", f"color=c={BG_COLOR}:s={width}x{height}:r=30:d={duration:.2f}",
-        "-loop", "1", "-i", "left.png",
-        "-loop", "1", "-i", "right.png",
-        "-stream_loop", "-1", "-i", "mandala.mp4",
-        "-i", "voice.mp3",
-        "-filter_complex", filter_complex,
-        "-map", "[v]", "-map", "4:a",
-        "-t", f"{duration:.2f}",
-        "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p",
-        "-c:a", "aac", "-b:a", "128k",
-        "-movflags", "+faststart",
-        out_name,
-    ]
-    subprocess.run(cmd, cwd=workdir, check=True)
+    try:
+        for i in range(total):
+            t = i / fps
+            cue = None
+            for c in cues:
+                if c["start"] <= t <= c["end"]:
+                    cue = c
+                    break
+
+            level = levels[i] if i < len(levels) else 0.0
+            frame = frame_design.draw_frame(
+                base,
+                phase=(t % 6.0) / 6.0,
+                level=level,
+                subtitle=cue["text"] if cue else "",
+                speaker_name=cue["name"] if cue else "",
+                accent=cue["accent"] if cue else (224, 200, 160),
+            )
+            buf = io.BytesIO()
+            frame.convert("RGB").save(buf, format="PNG")
+            proc.stdin.write(buf.getvalue())
+
+            if i % 300 == 0:
+                print(f"      渲染 {i}/{total} 帧")
+    finally:
+        proc.stdin.close()
+        proc.wait()
+
+    if proc.returncode != 0:
+        raise RuntimeError("视频编码失败")
 
 
 # ---------------------------------------------------------------- 主流程
@@ -365,12 +390,15 @@ def main() -> int:
     print(f"[1/5] 合成语音：{len(script['lines'])} 句")
     cues = synthesize(script, workdir)
 
-    print("[2/5] 拼接音轨")
+    print("[2/5] 拼接音轨 + 配乐")
     duration = build_audio(cues, script, workdir)
+    make_bed(workdir, duration)
+    mix_audio(workdir)
     print(f"      总时长 {duration:.1f}s")
 
     print("[3/5] 准备立绘")
     left_key, right_key = keys
+    paths: dict[str, str] = {}
     for key, filename in ((left_key, "left.png"), (right_key, "right.png")):
         sp = script["speakers"][key]
         target = workdir / filename
@@ -379,24 +407,31 @@ def main() -> int:
             src = (script_path.parent / portrait).resolve()
             if src.exists():
                 shutil.copy2(src, target)
+                paths["left" if key == left_key else "right"] = str(target)
                 print(f"      {sp['name']}：用自带立绘 {src.name}")
                 continue
         make_portrait(target, sp.get("tint", "#D8CBB0"))
+        paths["left" if key == left_key else "right"] = str(target)
         print(f"      {sp['name']}：占位剪影（把立绘放到 {portrait or '同名路径'} 即可替换）")
 
-    print("[4/5] 生成背景动画")
-    make_mandala(workdir)
-
-    width, height = script.get("resolution", [1920, 1080])
-    write_ass(cues, script, workdir / "subs.ass", width, height)
+    for cue in cues:
+        cue["accent"] = hex_to_rgb(script["speakers"][cue["speaker"]].get("tint", "#E0D6C4"))
 
     if args.dry_run:
-        shutil.copy2(workdir / "voice.mp3", out_path.with_suffix(".mp3"))
-        print(f"dry-run 完成：{out_path.with_suffix('.mp3')}")
+        make_bed(workdir, duration)
+        mix_audio(workdir)
+        shutil.copy2(workdir / "mix.m4a", out_path.with_suffix(".m4a"))
+        print(f"dry-run 完成：{out_path.with_suffix('.m4a')}")
         return 0
 
-    print("[5/5] 合成画面")
-    compose(workdir, script, duration, "episode.mp4")
+    print("[4/5] 渲染画面")
+    import frame_design
+
+    base = frame_design.build_base(paths, script.get("episode", "EP. 01"))
+    levels = audio_levels(workdir / "mix.m4a", workdir, fps=30)
+
+    print("[5/5] 编码")
+    render_video(base, cues, levels, duration, workdir, fps=30)
     shutil.copy2(workdir / "episode.mp4", out_path)
 
     if not args.keep:
