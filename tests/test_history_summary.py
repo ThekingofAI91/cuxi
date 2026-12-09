@@ -123,7 +123,8 @@ def test_overflow_summary_and_recent_turns_are_injected_together(session_store, 
     assert messages[1][0] == "system"
     assert "【早期对话摘要】" in messages[1][1]
     assert "最早讨论的问题1" in messages[1][1]
-    assert messages[2:-1] == [
+    assert messages[2][0] == "system"
+    assert messages[3:-1] == [
         message
         for question, answer in history
         for message in (("user", question), ("assistant", answer))
@@ -131,15 +132,19 @@ def test_overflow_summary_and_recent_turns_are_injected_together(session_store, 
     assert messages[-1] == ("user", "当前问题")
 
 
-def test_evidence_reservation_drops_oldest_whole_history_turn(monkeypatch):
+def test_budget_keeps_latest_whole_history_turn(monkeypatch):
+    from framework.prompt_budget import PromptBudget
+
     monkeypatch.setattr(runtime, "get_scene_config", lambda: None)
-    monkeypatch.setattr(runtime, "_DIRECT_INPUT_CHARS", 120)
+    history = [("早期问题", "早期回答" * 15), ("后来问题", "后来回答")]
+    options = {"character_role_prompt": "人物", "post_history_directive": "用人物的口吻"}
+    roomy = runtime.build_direct_prompt("接着说", history=history, **options)
+    input_budget = roomy.required_tokens + roomy.latest_history_tokens
     messages = runtime.build_direct_messages(
         "接着说",
-        history=[("早期问题", "早期回答" * 15), ("后来问题", "后来回答")],
-        character_role_prompt="人物",
-        post_history_directive="用人物的口吻",
-        reserved_chars=30,
+        history=history,
+        budget=PromptBudget(context_tokens=input_budget + 100, reply_tokens=100),
+        **options,
     )
 
     assert messages[0] == ("system", "人物")

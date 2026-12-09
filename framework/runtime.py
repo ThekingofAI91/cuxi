@@ -28,7 +28,13 @@ import threading
 from src.core.llm import get_chat_llm, astream_nonempty, ainvoke_nonempty
 from src.core.config import settings
 from src.core.session_store import get_store as _get_session_store
-from scenes.persona_chat.prompt_builder import PERSONA_HISTORY_DIVIDER
+from framework.prompt_budget import PromptAssembly, PromptBudget, PromptBudgetError, message_tokens
+from scenes.persona_chat.prompt_builder import (
+    LOREBOOK_HEADER,
+    PERSONA_EXAMPLE_DIVIDER,
+    PERSONA_HISTORY_DIVIDER,
+    iter_example_pairs,
+)
 
 
 # ============================================================
@@ -350,69 +356,20 @@ def format_history_for_prompt(history: list[tuple[str, str]], max_turns: int = N
 # 直接回答的消息装配
 # ============================================================
 
-_DIRECT_INPUT_CHARS = 20_000
-_RECENT_HISTORY_CHARS = 10_000
 _HISTORY_FACTS = "引用对话历史中的信息时，原样保留用户提供的数字、日期、名称和更正。"
 
 
-def build_direct_messages(
-    query: str,
-    history: list[tuple[str, str]] = None,
-    character_role_prompt: str = "",
-    session_id: str = None,
-    context: str = None,
-    zone: str = "education",
-    post_history_directive: str = None,
-    user_memory: str = None,
-    episode_memory: str = None,
-    persona_messages: list = None,
-    *,
-    reserved_chars: int = 0,
-) -> list:
-    """在保留人设、本轮提问和证据后，按字符预算装入真实历史。"""
-    config = get_scene_config()
-    # 角色提示词已包含技能中的口吻要求，不再叠加共享人设覆盖它。
-    default_system = (
-        config.direct_response_system_prompt if config else "你是一个友好的AI助手。"
-    )
-
-    if persona_messages:
-        # 酒馆式：开头就是多条 system + 示例消息，不再有兜底 system
-        messages: list = [
-            (role, text) for role, text in persona_messages
-            if (role, text) != ("system", PERSONA_HISTORY_DIVIDER)
-        ]
-    else:
-        system_prompt = character_role_prompt or default_system
-        messages = [("system", system_prompt)]
-
-    # 注入检索上下文（基于知识库的资料），减少幻觉
-    if user_memory:
-        # 用户长期记忆：放在人设之后、资料之前——它是"对这位朋友的了解"，
-        # 优先级低于硬约束（资料核查话术），但要在对话历史之前被看到
-        from src.core.memory import format_memory_directive
-        messages.append(("system", format_memory_directive(user_memory)))
-
-    if episode_memory:
-        # 往事：用户和这位人物之间发生过的事。按人物隔离——
-        # 跟荣格聊过的私事不会被峰哥说出来（召回时按 character_id 过滤）
-        from src.core.memory import format_episode_directive
-        messages.append(("system", format_episode_directive(episode_memory)))
-
-    if context:
-        if zone == "entertainment":
-            # 娱乐区：资料 = 角色自己的记忆，不是"参考资料"。
-            # 严禁暴露检索痕迹——一旦说出"根据资料""出自某篇"，人设当场崩。
-            messages.append(("system", f"""【你记得的事】下面是你自己的记忆——你经历过的事、你说过的话、你熟悉的场景。
+def render_direct_context(context: str, zone: str) -> str:
+    if zone == "entertainment":
+        return f"""【你记得的事】下面是你自己的记忆——你经历过的事、你说过的话、你熟悉的场景。
 用它们帮你想起细节和语气，但：
 - 绝对不要说出"根据资料""据我记载""出自某篇文章""资料显示"这类话
 - 不要列来源、不要报章节名、不要标注出处
 - 就当是你自己想起来了，用你平时说话的方式正常说出来
 - 记忆里没有的，凭你自己的判断说；涉及具体数字、日期、名次这类硬事实，想不起来就说想不起来，别编
 
-{context}"""))
-        else:
-            messages.append(("system", f"""以下是基于知识库整理的参考资料。
+{context}"""
+    return f"""以下是基于知识库整理的参考资料。
 
 【重要】你必须严格基于以下参考资料来回答，不要添加资料中没有的信息。
 如果参考资料不足以完整回答问题，请明确说明哪些部分基于资料、哪些部分无法从资料中得出。
@@ -427,44 +384,128 @@ def build_direct_messages(
   「从……的关系可以推断」「由此脉络看」这类语气，禁止写成"某某说""原著写道"，也不得用 [n] 去指它。
 
 ## 参考资料
-{context}"""))
+{context}"""
+
+
+def build_direct_prompt(
+    query: str,
+    history: list[tuple[str, str]] = None,
+    character_role_prompt: str = "",
+    session_id: str = None,
+    context: str = None,
+    zone: str = "education",
+    post_history_directive: str = None,
+    user_memory: str = None,
+    episode_memory: str = None,
+    persona_messages: list = None,
+    *,
+    budget: PromptBudget = None,
+    agent_instruction: str = "",
+    tool_messages: list = None,
+) -> PromptAssembly:
+    """先给本轮问题、证据和连续完整的近期问答分配额度。"""
+    config = get_scene_config()
+    if budget is None:
+        budget = PromptBudget(settings.persona_context_tokens, settings.llm_max_tokens)
+    default_system = config.direct_response_system_prompt if config else "你是一个友好的AI助手。"
+    persona = persona_messages or [("system", character_role_prompt or default_system)]
+    identity, lore_candidates, example_candidates = [], [], []
+    example_header = []
+    for index, (role, content) in enumerate(persona):
+        if not content or (role, content) == ("system", PERSONA_HISTORY_DIVIDER):
+            continue
+        message = (role, content)
+        if role != "system":
+            example_candidates.append(message)
+        elif content == PERSONA_EXAMPLE_DIVIDER:
+            example_header = [message]
+        elif index >= 2 and content.startswith(LOREBOOK_HEADER + "\n"):
+            lore_candidates.append(message)
+        else:
+            identity.append(message)
+
+    instructions = [("system", post_history_directive)] if post_history_directive else []
+    discipline = [("system", agent_instruction)] if agent_instruction else []
+    question = [("user", query)]
+    tool_messages = list(tool_messages or [])
+    required_tokens = budget.overhead_tokens + message_tokens(
+        identity + instructions + discipline + question + tool_messages
+    )
+    remaining = budget.input_tokens - required_tokens
+    if remaining < 0:
+        raise PromptBudgetError("本轮必需消息超出上下文预算，请缩短提问或检查模型上下文配置。")
+
+    history_instruction = getattr(config, "history_instruction", "") or PERSONA_HISTORY_DIVIDER
+    history_header = [("system", f"{history_instruction.strip()}\n{_HISTORY_FACTS}")]
+    history_turns = [(q, a) for q, a in (history or []) if q and a]
+    latest_history_tokens = (
+        message_tokens(history_header + [("user", history_turns[-1][0]), ("assistant", history_turns[-1][1])])
+        if history_turns else 0
+    )
+
+    def take(messages: list) -> bool:
+        nonlocal remaining
+        cost = message_tokens(messages)
+        if cost > remaining:
+            return False
+        remaining -= cost
+        return True
+
+    evidence = [("system", render_direct_context(context, zone))] if context else []
+    if not take(evidence):
+        evidence = []
+
+    recent = []
+    for old_question, answer in reversed(history_turns):
+        turn = [("user", old_question), ("assistant", answer)]
+        if not take(turn if recent else history_header + turn):
+            break
+        recent.insert(0, turn)
+
+    examples = []
+    for pair in iter_example_pairs(example_candidates):
+        pair = list(pair)
+        if take(pair if examples else example_header + pair):
+            examples.extend(pair)
+
+    lorebook = [message for message in lore_candidates if take([message])]
+    memory, episode, summary_messages = [], [], []
+    if user_memory or episode_memory:
+        from src.core.memory import format_episode_directive, format_memory_directive
+        if user_memory:
+            memory = [("system", format_memory_directive(user_memory))]
+            if not take(memory):
+                memory = []
+        if episode_memory:
+            episode = [("system", format_episode_directive(episode_memory))]
+            if not take(episode):
+                episode = []
 
     summary = get_conversation_summary(session_id) if session_id else ""
-    if history or summary:
-        history_instruction = getattr(config, "history_instruction", "") or PERSONA_HISTORY_DIVIDER
-        history_header = f"{history_instruction.strip()}\n{_HISTORY_FACTS}"
-        available = min(
-            _RECENT_HISTORY_CHARS,
-            _DIRECT_INPUT_CHARS - reserved_chars - sum(len(text) for _, text in messages)
-            - len(query) - len(post_history_directive or "") - len(history_header),
-        )
-        if available > 0:
-            recent = []
-            # 保留连续且完整的最新轮次，避免把不相邻的问答视为连续历史。
-            max_turns = max(1, settings.max_history_turns)
-            for question, answer in reversed((history or [])[-max_turns:]):
-                size = len(question) + len(answer)
-                if size > available:
-                    break
-                recent.append((question, answer))
-                available -= size
+    if summary:
+        summary_messages = [("system", f"【早期对话摘要】\n{summary}")]
+        if not take(summary_messages):
+            summary_messages = []
 
-            summary_block = f"【早期对话摘要】\n{summary}" if summary else ""
-            include_summary = bool(summary_block) and len(summary_block) + 2 <= available
-            if include_summary:
-                history_header += f"\n\n{summary_block}"
-            if recent or include_summary:
-                messages.append(("system", history_header))
-            for question, answer in reversed(recent):
-                messages.extend((("user", question), ("assistant", answer)))
+    return PromptAssembly(
+        budget=budget,
+        required_tokens=required_tokens,
+        latest_history_tokens=latest_history_tokens,
+        sections=[
+            ("persona", identity), ("lorebook", lorebook),
+            ("examples", example_header + examples if examples else []),
+            ("user_memory", memory), ("episode_memory", episode),
+            ("evidence", evidence), ("summary", summary_messages),
+            ("history", history_header + [message for turn in recent for message in turn] if recent else []),
+            ("post_history", instructions), ("search_instructions", discipline),
+            ("query", question), ("retrieval", tool_messages),
+        ],
+    )
 
-    # 后历史指令：历史之后再钉一次角色。人设指令全在最前面时，
-    # 对话历史越长稀释越严重，这条是长对话不跑偏的关键（对应酒馆 Author's Note）。
-    if post_history_directive:
-        messages.append(("system", post_history_directive))
 
-    messages.append(("user", query))
-    return messages
+def build_direct_messages(*args, **kwargs) -> list:
+    """返回可直接交给模型的消息列表。"""
+    return build_direct_prompt(*args, **kwargs).messages
 
 
 async def _generate_direct_response(
@@ -481,6 +522,8 @@ async def _generate_direct_response(
     user_memory: str = None,
     episode_memory: str = None,
     persona_messages: list = None,
+    *,
+    on_prompt=None,
 ) -> str:
     """
     当不需要调用任何 Agent 时，直接用 LLM 生成对话式回复。
@@ -537,7 +580,7 @@ async def _generate_direct_response(
 
         # 消息装配统一走 build_direct_messages：工具化检索路径复用同一份，
         # 两条路的消息顺序必须一致，否则人设表现会分叉
-        messages = build_direct_messages(
+        prompt = build_direct_prompt(
             query,
             history=history,
             character_role_prompt=character_role_prompt,
@@ -548,7 +591,11 @@ async def _generate_direct_response(
             user_memory=user_memory,
             episode_memory=episode_memory,
             persona_messages=persona_messages,
+            budget=PromptBudget(settings.persona_context_tokens, max_tokens),
         )
+        messages = prompt.messages
+        if on_prompt is not None:
+            await on_prompt({"phase": "direct", **prompt.preview()})
 
         # 流式输出（空响应容错：上游偶发 200 空壳，未推送任何 token 时安全重试）
         if stream_callback:
@@ -561,6 +608,8 @@ async def _generate_direct_response(
         else:
             response = await ainvoke_nonempty(llm, messages)
             return (response.content if hasattr(response, "content") else "").strip()
+    except PromptBudgetError:
+        raise
     except Exception as e:
         print(f"[Runtime] 直接回复生成失败: {type(e).__name__}: {e}")
         # 非流式路径（评测、接口直取答案）可以安全重试一次：此时还没有任何内容

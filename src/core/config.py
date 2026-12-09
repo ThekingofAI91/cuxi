@@ -229,8 +229,10 @@ class Settings(BaseSettings):
     log_dir: str = "./logs"
 
     # ---- Agent 配置 ----
-    max_history_turns: int = 5
-    # 超出完整历史窗口的轮次合并为滚动摘要；字符上限由代码校验。
+    max_history_turns: int = 20
+    # 一对一生成上下文总额，含模型回复额度和工具定义。按部署所用模型窗口设置。
+    persona_context_tokens: int = Field(default=32768, ge=1)
+    # 超出持久化窗口的轮次合并为滚动摘要；字符上限由代码校验。
     history_summary_max_chars: int = Field(default=1000, ge=1)
     # 检索前的相关历史摘要在请求内执行，超时回退当前问题，避免拖住回答。
     history_query_summary_timeout: float = Field(default=8.0, gt=0)

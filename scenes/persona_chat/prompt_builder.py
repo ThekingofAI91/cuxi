@@ -83,9 +83,12 @@ def match_lorebook(
     return out
 
 
+LOREBOOK_HEADER = "【核心概念词条】"
+
+
 def _format_lorebook(hits: list[dict]) -> str:
     body = "\n".join(f"· {h['keyword']}：{h['content']}" for h in hits)
-    return f"【核心概念词条】\n{body}"
+    return f"{LOREBOOK_HEADER}\n{body}"
 
 
 def has_tavern_components(character: Any) -> bool:
@@ -165,9 +168,8 @@ def build_post_history_directive(character: Any, query: str = "", *, scan_text: 
 
 _MAIN_TASK = "你是「{name}」，正在和来访者一对一交谈。用他本人的身份、他本人的经历和他本人的学说回答，用中文。"
 
-_EXAMPLE_DIVIDER = "以下几轮是你平时说话的样子，只学语气、节奏和句式；里面的事没有发生过，不要当成记忆，也不要照搬内容。"
+PERSONA_EXAMPLE_DIVIDER = "以下几轮是你平时说话的样子，只学语气、节奏和句式；里面的事没有发生过，不要当成记忆，也不要照搬内容。"
 PERSONA_HISTORY_DIVIDER = "以下是你和这位来访者真实的对话记录。"
-_EXAMPLE_CHARS = 1_800
 
 
 def parse_mes_example(text: str) -> list[tuple[str, str]]:
@@ -211,14 +213,18 @@ def parse_mes_example(text: str) -> list[tuple[str, str]]:
     return turns
 
 
+def iter_example_pairs(messages: list[tuple[str, str]]):
+    for question, answer in zip(messages, messages[1:]):
+        if question[0] == "user" and answer[0] == "assistant":
+            yield question, answer
+
+
 def select_example_pairs(
     messages: list[tuple[str, str]], budget: int,
 ) -> list[tuple[str, str]]:
     """按卡片顺序保留完整的示例问答。"""
     selected = []
-    for question, answer in zip(messages, messages[1:]):
-        if question[0] != "user" or answer[0] != "assistant":
-            continue
+    for question, answer in iter_example_pairs(messages):
         size = len(question[1]) + len(answer[1])
         if size <= budget:
             selected.extend((question, answer))
@@ -259,15 +265,15 @@ def build_persona_messages(
 
     scan = "\n".join(t for t in (scan_text, query) if t)
     hits = match_lorebook(sections.lorebook, scan)
-    if hits:
-        parts.append(("system", _format_lorebook(hits)))
+    for hit in hits:
+        parts.append(("system", _format_lorebook([hit])))
 
     if sections.voice_directive:
         parts.append(("system", sections.voice_directive))
 
-    example = select_example_pairs(parse_mes_example(sections.mes_example), _EXAMPLE_CHARS)
+    example = [message for pair in iter_example_pairs(parse_mes_example(sections.mes_example)) for message in pair]
     if example:
-        parts.append(("system", _EXAMPLE_DIVIDER))
+        parts.append(("system", PERSONA_EXAMPLE_DIVIDER))
         parts.extend(example)
 
     if has_history:

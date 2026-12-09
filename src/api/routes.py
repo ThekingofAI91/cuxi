@@ -1291,7 +1291,7 @@ async def persona_query_endpoint(http_request: Request, request: PersonaQueryReq
                 # character_role_prompt 仍一并传入——兜底路径与检索纪律等逻辑引用它，
                 # 且 persona_messages 缺失时（解析失败等）自动退回单条 system。
                 _role_prompt = build_character_prompt(
-                    character, query=request.query, scan_text=_scan_text
+                    character, include_lorebook=False, include_examples=False
                 )
                 try:
                     _persona_messages = build_persona_messages(

@@ -181,29 +181,44 @@ def test_strong_true_runs_full_pipeline_with_citation_rule(monkeypatch):
 
 
 def test_search_result_uses_prompt_space_before_older_history(monkeypatch):
-    monkeypatch.setattr(rt, "_DIRECT_INPUT_CHARS", 3_000)
-    previous_turn = ("上轮问题", "上轮长回答" * 210)
-    evidence = "本轮检索证据" * 315
+    from langchain_core.messages import convert_to_openai_messages
 
-    async def fake_tool(tool, call):
-        return evidence
-
-    monkeypatch.setattr(sa, "_invoke_tool", fake_tool)
+    monkeypatch.setattr(sa.settings, "persona_context_tokens", 9_500)
+    older = ("较早问题", "较早长回答" * 240)
+    latest = ("上轮问题", "上轮回答")
+    huge = Document(page_content="超长证据" * 10_000, metadata={"source": "超长.pdf"})
+    kept = Document(page_content="本轮检索证据" * 180, metadata={"source": "保留.pdf"})
+    _patch_retrieval(monkeypatch, [huge, kept])
     llm = _patch_llm(monkeypatch, ScriptedLLM([
         _search_round('{"query": "格物致知"}'),
-        [_text("这是根据本轮资料给出的回答。")],
+        [_text("这是根据本轮资料给出的回答。[1]")],
     ]))
-    state = _base_state(history=[previous_turn])
+    state = _base_state(history=[older, latest])
+    previews = []
 
-    asyncio.run(sa.run_chat_agent(state))
+    async def on_prompt(preview):
+        previews.append(preview)
 
-    assert ("user", previous_turn[0]) in llm.seen_messages[0]
-    assert ("user", previous_turn[0]) not in llm.seen_messages[1]
-    assert ("assistant", previous_turn[1]) not in llm.seen_messages[1]
-    assert ("user", state["query"]) in llm.seen_messages[1]
-    tool_message = llm.seen_messages[1][-1]
+    out = asyncio.run(sa.run_chat_agent(state, on_prompt=on_prompt))
+
+    first, after_search = llm.seen_messages
+    assert ("user", older[0]) in first
+    assert ("user", older[0]) not in after_search
+    assert ("assistant", older[1]) not in after_search
+    assert ("user", latest[0]) in after_search
+    assert ("assistant", latest[1]) in after_search
+    assert ("user", state["query"]) in after_search
+    tool_message = after_search[-1]
     assert isinstance(tool_message, ToolMessage)
-    assert tool_message.content == evidence
+    assert "[1] 原文｜来源: 保留.pdf" in tool_message.content and kept.page_content in tool_message.content
+    assert "超长证据" not in tool_message.content
+    assert [(doc["n"], doc["source"]) for doc in out["doc_map"]] == [("1", "保留")]
+    assert len(previews) == len(llm.seen_messages)
+    for preview, sent in zip(previews, llm.seen_messages):
+        assert preview["estimated_input_tokens"] + preview["reserved_reply_tokens"] <= 9_500
+        assert [message for section in preview["sections"] for message in section["messages"]] == (
+            convert_to_openai_messages(sent)
+        )
 
 
 def test_strong_false_runs_light_pipeline_with_memory_wording(monkeypatch):

@@ -129,6 +129,37 @@ def test_build_direct_messages_without_persona_keeps_legacy():
     assert messages[-1] == ("user", "问题")
 
 
+def test_optional_prompt_sections_yield_to_real_history():
+    from framework.prompt_budget import PromptBudget
+    from framework.runtime import build_direct_prompt
+    from scenes.persona_chat.prompt_builder import LOREBOOK_HEADER, PERSONA_EXAMPLE_DIVIDER
+
+    persona = [
+        ("system", "主任务"),
+        ("system", "身份"),
+        ("system", f"{LOREBOOK_HEADER}\n" + "超长词条" * 300),
+        ("system", PERSONA_EXAMPLE_DIVIDER),
+        ("user", "过长的示例问题"),
+        ("assistant", "示例回答" * 300),
+        ("user", "短示例问题"),
+        ("assistant", "短示例回答"),
+    ]
+    query = "当前提问"
+    history = [(f"以前的问题{i}", f"以前的回答{i}") for i in range(7)]
+    prompt = build_direct_prompt(
+        query, history=history, persona_messages=persona, user_memory="超长记忆" * 300,
+        budget=PromptBudget(context_tokens=1_100, reply_tokens=100),
+    )
+    sections = dict(prompt.sections)
+    assert sections["history"][1:] == [
+        message for question, answer in history
+        for message in (("user", question), ("assistant", answer))
+    ]
+    assert sections["examples"] == [persona[3], *persona[-2:]]
+    assert not sections["lorebook"] and not sections["user_memory"]
+    assert prompt.messages[-1] == ("user", query)
+
+
 def test_agent_state_has_persona_messages():
     from src.core.state import AgentState
 

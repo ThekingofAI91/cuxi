@@ -48,8 +48,10 @@ from typing import Any, Awaitable, Callable, Optional
 
 from langchain_core.messages import AIMessage, ToolMessage
 from langchain_core.tools import StructuredTool
+from langchain_core.utils.function_calling import convert_to_openai_tool
 from pydantic import BaseModel, Field
 
+from framework.prompt_budget import PromptBudget, PromptBudgetError, message_tokens
 from src.core.config import settings
 from src.core.llm import LLMEmptyResponseError, ainvoke_nonempty, get_chat_llm
 from src.core.logger import stage_mark
@@ -383,6 +385,7 @@ def build_search_tool(
     history: list | None = None,
     on_retrieval: StageCallback = None,
     graph: bool | None = None,
+    result_fits: Callable[[str, bool], bool] | None = None,
 ) -> StructuredTool:
     """构造 search_library 工具。
 
@@ -437,7 +440,16 @@ def build_search_tool(
             print("[Chat Agent] search_library 无命中")
             return "资料库里没有查到相关内容。请凭你自己的记忆与判断回答，不要编造具体出处。"
 
-        result = render_docs_for_tool(docs, strong=strong, start=_start)
+        def render(selected):
+            return render_docs_for_tool(selected, strong=strong, start=_start)
+
+        if result_fits is not None:
+            docs, result = _fit_evidence(docs, render, result_fits)
+        else:
+            result = render(docs)
+        if not result:
+            return "本轮没有可装入上下文的检索资料，请勿编造出处。"
+
         sink["docs"] = _prev + docs
         sink["graph_used"] = bool(sink.get("graph_used")) or (
             graph_used and any((d.metadata or {}).get("kg_inferred") for d in docs)
@@ -453,6 +465,22 @@ def build_search_tool(
         description=description,
         args_schema=SearchQuery,
     )
+
+
+def _fit_evidence(docs: list, render, fits) -> tuple[list, str]:
+    """按检索顺序装完整证据块。空间紧张时允许证据借用最近一轮历史的额度。"""
+    selected, result = [], ""
+    for doc in docs:
+        candidate = render([*selected, doc])
+        if candidate and fits(candidate, True):
+            selected.append(doc)
+            result = candidate
+    if not selected:
+        for doc in docs:
+            candidate = render([doc])
+            if candidate and fits(candidate, False):
+                return [doc], candidate
+    return selected, result
 
 
 def _count_injected(doc_map: list | None) -> tuple[int, int]:
@@ -609,6 +637,8 @@ async def _stream_round(target, messages: list, stream_callback) -> tuple[str, l
 async def run_chat_agent(
     state: AgentState,
     on_stage: StageCallback = None,
+    *,
+    on_prompt=None,
 ) -> dict[str, Any]:
     """一对一对话的完整编排：chat_agent 自己决定查不查、查多深，并生成回答。
 
@@ -625,7 +655,7 @@ async def run_chat_agent(
         LLMEmptyResponseError: 上游持续空响应。抛出时保证尚未向用户推送任何 token，
             routes 层会把它转成 type:'error' 事件。
     """
-    from framework.runtime import _EMPTY_UPSTREAM_MSG, build_direct_messages
+    from framework.runtime import _EMPTY_UPSTREAM_MSG, build_direct_prompt
 
     query = state["query"]
     history = state.get("history", [])
@@ -664,9 +694,21 @@ async def run_chat_agent(
     await _stage("chat_agent")
 
     sink: dict = {"docs": [], "doc_map": [], "graph_used": False}
+    tool_messages = []
+    result_slot = None
+    evidence_space = fixed_space = 0
+
+    def result_cost(content: str) -> int:
+        filled = result_slot.model_copy(update={"content": content})
+        return message_tokens([filled]) - message_tokens([result_slot])
+
+    def result_fits(content: str, keep_latest: bool) -> bool:
+        return result_cost(content) <= (evidence_space if keep_latest else fixed_space)
+
     tool = build_search_tool(
         sink, history=history, on_retrieval=_stage,
         graph=state.get("graph_enabled"),
+        result_fits=result_fits,
     )
 
     # with_fallback=False：必须拿裸 ChatOpenAI，with_fallbacks 返回的
@@ -694,12 +736,13 @@ async def run_chat_agent(
         llm = get_chat_llm(**_llm_kwargs)
         llm_with_tools = llm.bind_tools([tool])
 
-        tool_messages = []
-        tool_chars = 0
+        base_budget = PromptBudget(settings.persona_context_tokens, _MAX_ANSWER_TOKENS)
+        tool_budget = PromptBudget(
+            settings.persona_context_tokens, _MAX_ANSWER_TOKENS, (convert_to_openai_tool(tool),)
+        )
 
-        def assemble_messages() -> list:
-            # 当前工具往返是本题的依据，先为它预留空间，再装入此前的对话。
-            prompt = build_direct_messages(
+        def assemble_messages(use_tools: bool, *, fallback: bool = False):
+            return build_direct_prompt(
                 query,
                 history=history,
                 character_role_prompt=character_role_prompt,
@@ -709,36 +752,42 @@ async def run_chat_agent(
                 user_memory=state.get("user_memory"),
                 episode_memory=state.get("episode_memory"),
                 persona_messages=state.get("persona_messages"),
-                reserved_chars=len(_AGENT_SEARCH_DISCIPLINE) + tool_chars,
+                budget=tool_budget if use_tools else base_budget,
+                agent_instruction="" if fallback else _AGENT_SEARCH_DISCIPLINE,
+                tool_messages=[] if fallback else tool_messages,
             )
-            prompt.insert(len(prompt) - 1, ("system", _AGENT_SEARCH_DISCIPLINE))
-            return prompt + tool_messages
 
-        messages = assemble_messages()
+        can_use_tools = True
+        try:
+            prompt = assemble_messages(True)
+        except PromptBudgetError:
+            prompt = assemble_messages(False)
+            can_use_tools = False
         stage_mark("prompt_ms", (time.perf_counter() - _t_enter) * 1000)
 
         rounds = max(1, int(getattr(settings, "tool_max_rounds", 2)))
         answer_parts: list[str] = []
         used_tool = False
-        # 本轮请求实际调了几次检索工具。一次工具调用 = 一批 6 条原文（±图谱证据），
-        # sink 直接累加不去重，所以「注入条数 ≈ 调用次数 × 单批条数」。
+        # 记录实际工具调用次数，装入的证据条数由每轮剩余预算决定。
         # 评测要按这个数分组（一次 vs 多次），看多检索到底赚不赚分。
         retrieval_calls = 0
 
         # 多跑一轮不带工具的收尾：轮次用满时资料已经拿到，必须逼出答案而不是继续要资料
         for round_idx in range(rounds + 1):
-            use_tools = round_idx < rounds
+            use_tools = can_use_tools and round_idx < rounds
             target = llm_with_tools if use_tools else llm
+            if on_prompt is not None:
+                await on_prompt({"phase": "agent", "round": round_idx + 1, **prompt.preview()})
             _round_start = time.perf_counter()
             _round_tokens.clear()
-            text, calls, finish_reason = await _stream_round(target, messages, _timed_callback)
+            text, calls, finish_reason = await _stream_round(target, prompt.messages, _timed_callback)
             answer_parts.append(text)
 
             if round_idx == 0 and calls:
                 # 第一轮就拿到工具调用 = 这一轮是"决策轮"（模型在判断要不要查）
                 stage_mark("decide_ms", (time.perf_counter() - _round_start) * 1000)
 
-            if not calls:
+            if not calls or not use_tools:
                 # 这一轮不再要资料 = 就是产出正文的那一轮，此刻才能定性 prefill
                 if _round_tokens:
                     stage_mark("prefill_ms", (_round_tokens[0] - _round_start) * 1000)
@@ -751,19 +800,41 @@ async def run_chat_agent(
                     print("[Chat Agent] 本轮重试后仍无任何输出，交给上层兜底")
                 break
 
-            used_tool = True
-            print(f"[Chat Agent] 第 {round_idx + 1} 轮：模型请求检索 {len(calls)} 次")
+            next_uses_tools = round_idx + 1 < rounds
+            exchange_start = len(tool_messages)
             tool_messages.append(AIMessage(content=text, tool_calls=calls))
-            tool_chars += len(text) + len(str(calls))
-            for call in calls:
+            # 先为此批全部调用预留配对的 ToolMessage，再逐条分配实际证据。
+            tool_messages.extend(ToolMessage(content="", tool_call_id=call["id"]) for call in calls)
+            try:
+                try:
+                    prompt = assemble_messages(next_uses_tools)
+                except PromptBudgetError:
+                    next_uses_tools = False
+                    prompt = assemble_messages(False)
+            except PromptBudgetError:
+                # 调用参数本身装不下时放弃这批，带已取得的资料收尾。
+                del tool_messages[exchange_start:]
+                can_use_tools = False
+                prompt = assemble_messages(False)
+                continue
+
+            used_tool = True
+            can_use_tools = next_uses_tools
+            evidence_space = prompt.evidence_space()
+            fixed_space = prompt.evidence_space(keep_latest=False)
+            print(f"[Chat Agent] 第 {round_idx + 1} 轮：模型请求检索 {len(calls)} 次")
+            for index, call in enumerate(calls, start=exchange_start + 1):
+                result_slot = tool_messages[index]
                 _t_tool = time.perf_counter()
                 result = await _invoke_tool(tool, call)
                 _retrieve_ms += (time.perf_counter() - _t_tool) * 1000
                 retrieval_calls += 1
-                tool_messages.append(ToolMessage(content=result, tool_call_id=call["id"]))
-                tool_chars += len(result)
-            if use_tools:
-                messages = assemble_messages()
+                cost = result_cost(result)
+                if cost <= fixed_space:
+                    tool_messages[index] = result_slot.model_copy(update={"content": result})
+                    fixed_space -= cost
+                    evidence_space -= cost
+            prompt = assemble_messages(next_uses_tools)
         if _retrieve_ms:
             stage_mark("retrieve_ms", _retrieve_ms)
 
@@ -777,36 +848,43 @@ async def run_chat_agent(
         # 保证一对一只有一个生成者、一种人设口径。
         if not answer and docs:
             from framework.analysis_agent import _build_context, _build_light_context
-            from framework.runtime import _generate_direct_response
+            from framework.runtime import _generate_direct_response, render_direct_context
 
-            context = (
-                _build_light_context(docs)
-                if zone == "entertainment"
-                else _build_context(docs)
-            )
+            # 兜底生成的编号从零开始重编（模型没看过前面的 ToolMessage），
+            # 所以这一路的 doc_map 也必须是按同一顺序从零编的清单。
+            direct_prompt = assemble_messages(False, fallback=True)
+            render = _build_light_context if zone == "entertainment" else _build_context
+
+            def fallback_fits(content, keep_latest):
+                wrapped = [("system", render_direct_context(content, zone))]
+                return message_tokens(wrapped) <= direct_prompt.evidence_space(keep_latest=keep_latest)
+
+            docs, context = _fit_evidence(docs, render, fallback_fits)
             from src.api.doc_refs import build_doc_map
             doc_map = build_doc_map(docs, include_text=True) if zone != "entertainment" else []
-            print("[Chat Agent] 模型空手但有资料，带资料重生成一次")
-            _round_start = time.perf_counter()
-            _round_tokens.clear()
-            answer = await _generate_direct_response(
-                query,
-                history,
-                character_role_prompt,
-                _timed_callback,
-                session_id=session_id,
-                context=context,
-                max_tokens=_MAX_ANSWER_TOKENS,
-                zone=zone,
-                post_history_directive=state.get("post_history_directive"),
-                sampling=state.get("sampling"),
-                user_memory=state.get("user_memory"),
-                episode_memory=state.get("episode_memory"),
-                persona_messages=state.get("persona_messages"),
-            )
-            answer = (answer or "").strip()
-            if _round_tokens:
-                stage_mark("prefill_ms", (_round_tokens[0] - _round_start) * 1000)
+            if context:
+                print("[Chat Agent] 模型空手但有资料，带资料重生成一次")
+                _round_start = time.perf_counter()
+                _round_tokens.clear()
+                answer = await _generate_direct_response(
+                    query,
+                    history,
+                    character_role_prompt,
+                    _timed_callback,
+                    session_id=session_id,
+                    context=context,
+                    max_tokens=_MAX_ANSWER_TOKENS,
+                    zone=zone,
+                    post_history_directive=state.get("post_history_directive"),
+                    sampling=state.get("sampling"),
+                    user_memory=state.get("user_memory"),
+                    episode_memory=state.get("episode_memory"),
+                    persona_messages=state.get("persona_messages"),
+                    on_prompt=on_prompt,
+                )
+                answer = (answer or "").strip()
+                if _round_tokens:
+                    stage_mark("prefill_ms", (_round_tokens[0] - _round_start) * 1000)
 
         if not answer:
             # 上游持续空响应：绝不回退"无资料直答"——那会丢掉本轮全部检索资料，
@@ -834,7 +912,7 @@ async def run_chat_agent(
             "route_history": route_history,
         }
 
-    except LLMEmptyResponseError:
+    except (LLMEmptyResponseError, PromptBudgetError):
         raise
     except Exception as e:
         # 工具化失败不能拖垮回答：sink 里的资料是这一轮已经花掉的检索成本，
