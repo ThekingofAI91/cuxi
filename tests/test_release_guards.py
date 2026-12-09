@@ -99,6 +99,58 @@ async def test_meter_records_real_stream_usage_and_rejects_exhausted_budget(tmp_
         assert len(seen) == 1
 
 
+def test_backup_restores_sqlite_wal_and_index_files(tmp_path):
+    from scripts.release_backup import backup, restore
+
+    source = tmp_path / "source"
+    (source / "data").mkdir(parents=True)
+    (source / "chroma_db").mkdir()
+    (source / "chroma_db" / "segment.bin").write_bytes(b"synthetic vector index")
+    conn = sqlite3.connect(source / "data" / "test.db")
+    try:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("CREATE TABLE messages(body TEXT)")
+        conn.execute("INSERT INTO messages VALUES ('saved')")
+        conn.commit()
+        archive, destination = tmp_path / "backup", tmp_path / "restored"
+        backup(source, archive, "image:test")
+        restore(archive, destination, "image:test")
+        with sqlite3.connect(destination / "data" / "test.db") as restored:
+            assert restored.execute("SELECT body FROM messages").fetchone() == ("saved",)
+        assert (destination / "chroma_db" / "segment.bin").read_bytes() == b"synthetic vector index"
+        (archive / "chroma_db" / "segment.bin").write_bytes(b"changed")
+        with pytest.raises(ValueError, match="校验"):
+            restore(archive, tmp_path / "bad", "image:test")
+    finally:
+        conn.close()
+
+
+def test_ready_and_restore_query_real_chroma(tmp_path, monkeypatch):
+    import chromadb
+    from types import SimpleNamespace
+    from scripts.release_backup import backup, restore
+    from src.api import readiness
+
+    name = "persona_test_preflight"
+    source = tmp_path / "live"
+    (source / "data").mkdir(parents=True)
+    live = chromadb.PersistentClient(path=str(source / "chroma_db"))
+    collection = live.create_collection(name, embedding_function=None)
+    monkeypatch.setattr("framework.runtime.get_chroma_client", lambda: live)
+    monkeypatch.setattr("src.retrieval.embedder.get_embedder", lambda: SimpleNamespace(embed_query=lambda _: [1.0, 0.0]))
+    assert readiness._probe((name,)) == {"ready": False, "checks": {name: "empty"}}
+    collection.add(ids=["reference"], embeddings=[[1.0, 0.0]], documents=["synthetic corpus"])
+    assert readiness._probe((name,))["ready"] is True
+    archive, destination = tmp_path / "backup", tmp_path / "restored"
+    backup(source, archive, "image:test")
+    restore(archive, destination, "image:test")
+    restored = chromadb.PersistentClient(path=str(destination / "chroma_db"))
+    monkeypatch.setattr("framework.runtime.get_chroma_client", lambda: restored)
+    assert readiness._probe((name,))["ready"] is True
+    matches = restored.get_collection(name, embedding_function=None).query(query_embeddings=[[1.0, 0.0]], n_results=1)
+    assert matches["ids"] == [["reference"]]
+
+
 @pytest.mark.asyncio
 async def test_retention_removes_legacy_checkpoint_and_expired_run(tmp_path, monkeypatch):
     import time
