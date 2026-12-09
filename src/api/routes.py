@@ -16,6 +16,7 @@ from typing import Optional
 from fastapi import APIRouter, File, HTTPException, Request, Response, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel
+from openai import APITimeoutError
 
 from framework.runtime import (
     set_scene_config,
@@ -56,6 +57,7 @@ from src.core.config import settings
 from src.core.state import AgentState
 from src.core.session_store import get_store as _get_session_store
 from src.core.logger import get_logger, set_request_id, stages_begin, stage_mark, stages_snapshot
+from src.core.llm_budget import summary as llm_budget_summary, usage_for
 from src.core.content_filter import StreamContentFilter, contains_sensitive, sanitize_output, refusal_message
 from src.core.monitor import get_monitor
 from src.core.feedback import get_feedback_store
@@ -193,6 +195,7 @@ async def admin_stats(request: Request, token: str = ""):
     return {
         "today": monitor.summary(monitor.since_start_of_day()),
         "week": monitor.summary(time.time() - 7 * 86400),
+        "model_budget": llm_budget_summary() if settings.production_mode else None,
     }
 
 
@@ -1694,13 +1697,14 @@ async def persona_query_endpoint(http_request: Request, request: PersonaQueryReq
             )
             try:
                 prompt_chars = len(request.query) + sum(len(q) + len(a) for q, a in history_before)
+                input_tokens, output_tokens = usage_for(rid)
                 get_monitor().record(
                     request_id=rid,
                     character=character_id,
                     prompt_chars=prompt_chars,
                     answer_chars=len(final_answer),
-                    prompt_tokens=0 if was_cache_hit else None,
-                    completion_tokens=0 if was_cache_hit else None,
+                    prompt_tokens=0 if was_cache_hit else input_tokens,
+                    completion_tokens=0 if was_cache_hit else output_tokens,
                     latency_ms=int((time.time() - t0) * 1000),
                     cache_hit=was_cache_hit,
                     stages=stages_snapshot(),
@@ -1723,17 +1727,25 @@ async def persona_query_endpoint(http_request: Request, request: PersonaQueryReq
                     [(d.metadata or {}).get("source", "?") for d in _carried[:3]],
                 )
             try:
+                input_tokens, output_tokens = usage_for(rid)
                 get_monitor().record(
                     request_id=rid,
                     character=character_id,
                     prompt_chars=len(request.query),
+                    prompt_tokens=input_tokens,
+                    completion_tokens=output_tokens,
                     latency_ms=int((time.time() - t0) * 1000),
                     error=True,
                     stages=stages_snapshot(),
                 )
             except Exception:
                 pass
-            yield f"data: {json.dumps({'type': 'error', 'content': str(e)})}\n\n"
+            error_event = {"type": "error", "content": str(e)}
+            if getattr(e, "status_code", None) == 429:
+                error_event.update(status_code=429, content="模型暂时无法接受更多请求，请稍后重试")
+            elif isinstance(e, (APITimeoutError, TimeoutError)):
+                error_event.update(status_code=504, content="模型响应超时，请稍后重试")
+            yield f"data: {json.dumps(error_event, ensure_ascii=False)}\n\n"
             yield f"data: {json.dumps({'type': 'end', 'session_id': session_id})}\n\n"
 
     return StreamingResponse(
@@ -1878,11 +1890,14 @@ async def _persist_roundtable_result(end_payload: dict, summary: dict):
     stages = dict(end_payload.get("timings") or {})
     meeting_ms = int(end_payload.get("meeting_ms") or 0)
     stages["total_ms"] = meeting_ms
+    input_tokens, output_tokens = usage_for(f"rt:{session_id}")
     get_monitor().record(
         request_id=f"rt:{session_id}",
         character="roundtable",
         prompt_chars=int(end_payload.get("prompt_chars") or 0),
         answer_chars=int(end_payload.get("answer_chars") or 0),
+        prompt_tokens=input_tokens,
+        completion_tokens=output_tokens,
         latency_ms=meeting_ms,
         stages=stages,
     )
@@ -1907,6 +1922,7 @@ async def roundtable_choice_endpoint(http_request: Request, session_id: str, req
     decision_id = (request.decision_id or "").strip()
     if not cid or not decision_id:
         raise HTTPException(status_code=400, detail="点将必须包含当前轮次的决定标识和所选人物")
+    set_request_id(f"rt:{session_id}")
     try:
         events = await prepare_roundtable_choice(
             session_id, cid, decision_id, on_complete=_persist_roundtable_result,

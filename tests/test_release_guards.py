@@ -62,3 +62,38 @@ async def test_memory_revoked_during_generation_cannot_reappear(tmp_path, monkey
     monkeypatch.setattr(memory, "merge_items", lambda *args: pytest.fail("已撤回的记忆不能重新写入"))
     await memory.extract_and_store(user, "问题", "回答", generation=generation)
     assert store.visible_items(user) == {"memories": [], "episodes": []}
+
+
+@pytest.mark.asyncio
+async def test_meter_records_real_stream_usage_and_rejects_exhausted_budget(tmp_path, monkeypatch):
+    from src.core.llm_budget import LLMBudgetExceeded, MeteredChatOpenAI, summary, usage_for
+    from src.core.logger import set_request_id
+
+    monkeypatch.setattr(settings, "production_mode", True)
+    monkeypatch.setattr(settings, "monitor_db_path", str(tmp_path / "usage.db"))
+    monkeypatch.setattr(settings, "llm_daily_token_budget", 400)
+    set_request_id("fake-http")
+    seen = []
+
+    async def vendor(request):
+        seen.append(json.loads(request.content))
+        chunks = [
+            {"choices": [{"index": 0, "delta": {"role": "assistant", "content": "回答"}, "finish_reason": None}]},
+            {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
+            {"choices": [], "usage": {"prompt_tokens": 13, "completion_tokens": 5, "total_tokens": 18}},
+        ]
+        content = "".join("data: " + json.dumps({"model": "mock", **chunk}) + "\n\n" for chunk in chunks)
+        return httpx.Response(200, headers={"Content-Type": "text/event-stream"}, text=content + "data: [DONE]\n\n")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(vendor)) as http:
+        llm = MeteredChatOpenAI(model="mock", api_key="synthetic-key", base_url="https://mock.invalid/v1",
+                                max_tokens=100, http_async_client=http, stream_usage=True)
+        assert [chunk async for chunk in llm.astream([("user", "测试")])]
+        assert seen[0]["stream_options"]["include_usage"] is True
+        assert usage_for("fake-http") == (13, 5)
+        assert summary()["measured_calls"] == 1
+        monkeypatch.setattr(settings, "llm_daily_token_budget", 30)
+        with pytest.raises(LLMBudgetExceeded):
+            async for _ in llm.astream([("user", "第二次")]):
+                pass
+        assert len(seen) == 1

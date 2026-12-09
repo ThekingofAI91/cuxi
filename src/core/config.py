@@ -35,6 +35,9 @@ class Settings(BaseSettings):
     eval_judge_model: str = ""
     llm_temperature: float = 0.7
     llm_max_tokens: int = 2000
+    llm_max_concurrent: int = Field(default=4, ge=1)
+    llm_daily_token_budget: int = Field(default=1_000_000, ge=1)
+    llm_stream_usage: bool = True
     # 稳定性：单次 LLM 请求超时（秒）+ 失败重试次数（默认重试 2 次）
     llm_request_timeout: float = 60
     llm_max_retries: int = 2

@@ -201,6 +201,24 @@ def test_stop_prevents_inflight_answer_from_replacing_the_saved_version(client, 
     asyncio.run(exercise())
 
 
+@pytest.mark.parametrize("status_code", [429, 504])
+def test_chat_stream_preserves_operational_failure_code(client, monkeypatch, status_code):
+    from framework import chat_agent
+    from src.core.llm_budget import LLMBudgetExceeded
+
+    c, _ = client
+
+    async def reject(state, **kwargs):
+        if status_code == 429:
+            raise LLMBudgetExceeded("模型正在忙")
+        raise TimeoutError()
+
+    monkeypatch.setattr(chat_agent, "run_chat_agent", reject)
+    response = c.post("/persona/query", json={"query": "你好", "session_id": f"status-{status_code}"})
+    error = next(event for event in _sse_events(response) if event["type"] == "error")
+    assert error["status_code"] == status_code
+
+
 def test_chat_filters_cross_chunk_content_before_sse(client, monkeypatch):
     from framework import chat_agent
 

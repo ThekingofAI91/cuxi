@@ -50,10 +50,12 @@ from langchain_core.messages import AIMessage, ToolMessage
 from langchain_core.tools import StructuredTool
 from langchain_core.utils.function_calling import convert_to_openai_tool
 from pydantic import BaseModel, Field
+from openai import APITimeoutError
 
 from framework.prompt_budget import PromptBudget, PromptBudgetError, message_tokens
 from src.core.config import settings
 from src.core.llm import LLMEmptyResponseError, ainvoke_nonempty, get_chat_llm
+from src.core.llm_budget import LLMBudgetExceeded
 from src.core.logger import stage_mark
 from src.core.state import AgentState
 from src.retrieval.knowledge_graph import graph_exists
@@ -617,8 +619,8 @@ async def _stream_round(target, messages: list, stream_callback) -> tuple[str, l
                     texts.append(text)
                     if stream_callback:
                         await stream_callback(text)
-        except Exception:
-            if texts:
+        except Exception as error:
+            if texts or getattr(error, "status_code", None) == 429:
                 raise  # 已经推给用户了，重来会重复
             if attempt >= _EMPTY_ROUND_ATTEMPTS:
                 raise
@@ -912,9 +914,11 @@ async def run_chat_agent(
             "route_history": route_history,
         }
 
-    except (LLMEmptyResponseError, PromptBudgetError):
+    except (LLMEmptyResponseError, PromptBudgetError, LLMBudgetExceeded, APITimeoutError, TimeoutError):
         raise
     except Exception as e:
+        if getattr(e, "status_code", None) == 429:
+            raise
         # 工具化失败不能拖垮回答：sink 里的资料是这一轮已经花掉的检索成本，
         # 挂到异常上带出去（routes 层会落一条日志），否则 sink 随栈销毁、
         # 这批资料连排查都用不上。用户侧仍只看到 error 事件，不推资料内容。

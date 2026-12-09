@@ -141,9 +141,13 @@ class UsageMonitor:
                 import json as _json
 
                 recent_stages.append({
+                    "request_id": i["request_id"],
                     "ts": i["ts"],
                     "character": i["character"],
                     "latency_ms": i["latency_ms"],
+                    "cost": i["cost"],
+                    "prompt_tokens": i["prompt_tokens"],
+                    "completion_tokens": i["completion_tokens"],
                     "stages": _json.loads(i["stages"]),
                 })
             except Exception:

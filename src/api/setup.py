@@ -190,7 +190,11 @@ async def setup_test(payload: LLMConfigIn, request: Request):
 
     from langchain_openai import ChatOpenAI
 
-    llm = ChatOpenAI(
+    llm_type = ChatOpenAI
+    if settings.production_mode:
+        from src.core.llm_budget import MeteredChatOpenAI
+        llm_type = MeteredChatOpenAI
+    llm = llm_type(
         api_key=api_key,
         base_url=base_url,
         model=model,

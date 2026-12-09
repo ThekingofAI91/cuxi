@@ -153,14 +153,20 @@ def get_chat_llm(*, with_fallback: bool = True, **kwargs: Any) -> Runnable:
     if "reasoning_effort" in kwargs and _is_moonshot(kwargs):
         kwargs.pop("reasoning_effort")
 
-    llm = ChatOpenAI(**kwargs)
+    llm_type = ChatOpenAI
+    if settings.production_mode:
+        from src.core.llm_budget import MeteredChatOpenAI
+        llm_type = MeteredChatOpenAI
+        kwargs.setdefault("stream_usage", settings.llm_stream_usage)
+        kwargs["max_retries"] = 0
+    llm = llm_type(**kwargs)
 
     # 显式指定 model 的场景（如特殊用途模型）不套 fallback，避免行为被意外替换；
     # with_fallback=False 同样直接返回裸实例（bind_tools 需要）
     if explicit_model or not cfg["fallback_model"] or not with_fallback:
         return llm
 
-    fallback = ChatOpenAI(**{**kwargs, "model": cfg["fallback_model"]})
+    fallback = llm_type(**{**kwargs, "model": cfg["fallback_model"]})
     return llm.with_fallbacks([fallback])
 
 
