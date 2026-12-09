@@ -97,7 +97,7 @@ function renderMessages() {
               </div>` : '';
       const branchButton = `<button class="msg-act" type="button" data-branch-idx="${i}">从此分支</button>`;
       html += `
-        <div class="message-group${animClass}">
+        <div class="message-group${animClass}" data-message-index="${i}">
           <div class="message-row">
             <div class="avatar assistant">${icon}</div>
             <div class="message-content">
@@ -182,6 +182,19 @@ function renderMessages() {
   });
   chatScroll.querySelectorAll('[data-branch-idx]').forEach(btn => {
     btn.addEventListener('click', () => branchConversation(Number(btn.dataset.branchIdx)));
+  });
+  chatScroll.querySelectorAll('[data-evidence]').forEach(button => {
+    button.addEventListener('click', () => {
+      const message = msgs[Number(button.closest('[data-message-index]').dataset.messageIndex)];
+      const evidence = message?.extra?.doc_map?.find(entry => String(entry.n) === button.dataset.evidence);
+      if (!evidence?.text) return;
+      document.getElementById('evidenceTitle').textContent = [
+        '[' + evidence.n + ']', evidence.kind === 'infer' ? '图谱推断' : '检索原文',
+        evidence.source, evidence.heading,
+      ].filter(Boolean).join(' · ');
+      document.getElementById('evidenceText').textContent = evidence.text;
+      document.getElementById('evidenceDialog').showModal();
+    });
   });
   if (request?.text) updateStreamingBubble();
   else if (request?.hint) updateThinkingText(request.hint);
@@ -565,11 +578,14 @@ function renderMarkdownLite(text, docMap) {
   //   [Gk] = 图谱推断（实体关系的推断句，不是原文字句）
   // 两套分开渲染，避免推断角标混进原文序列（旧 bug：[31] 实际指向一条推断）。
   if (Array.isArray(docMap) && docMap.length) {
-    html = html.replace(/\[(G?\d{1,2})\]/g, (m, tag) => {
+    html = html.replace(/\[(G?\d+)\]/g, (m, tag) => {
       const d = docMap.find(x => String(x.n) === tag);
       if (!d) return m;
       const isInfer = d.kind === 'infer';
       const tip = [isInfer ? '推断（非原文）' : '', d.source, d.heading].filter(Boolean).join(' · ');
+      if (d.text) {
+        return `<button type="button" class="cite-mark${isInfer ? ' is-infer' : ''}" data-evidence="${tag}" title="${escapeHtml(tip)}">[${tag}]</button>`;
+      }
       return `<sup class="cite-mark${isInfer ? ' is-infer' : ''}" title="${escapeHtml(tip)}">[${tag}]</sup>`;
     });
   }

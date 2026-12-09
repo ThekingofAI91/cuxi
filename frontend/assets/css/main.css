@@ -1753,6 +1753,18 @@ body[data-theme='original'] {
   #stopChatBtn { flex-shrink: 0; white-space: nowrap; }
   #stopChatBtn[hidden], #sendBtn[hidden] { display: none; }
   .data-dialog {
+    width: min(38rem, calc(100vw - 2rem));
+    max-height: 75vh;
+    padding: 1.5rem;
+    border: 1px solid #827365;
+    border-radius: .65rem;
+    background: var(--panel, #fffaf5);
+    color: var(--text-hi, #241b15);
+  }
+  .data-dialog::backdrop { background: #0008; }
+  .data-dialog p, .data-dialog ul { margin-block: .75rem; }
+  #evidenceText { white-space: pre-wrap; overflow-wrap: anywhere; }
+  button.cite-mark { border: 0; background: transparent; cursor: pointer; vertical-align: super; }
   .create-field > label { display: block; font-size: 12px; color: #9aa3b2; margin-bottom: 6px; letter-spacing: .5px; }
   .create-field .req { color: #ff8a80; margin-left: 2px; }
   .create-input, .create-textarea, .create-select { width: 100%; box-sizing: border-box; background: #0e1117; border: 1px solid #2a2f3a; color: #e8eaf0; border-radius: 9px; padding: 10px 12px; font-size: 14px; font-family: inherit; outline: none; }
