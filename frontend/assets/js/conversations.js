@@ -139,6 +139,7 @@ function newConversation() {
     renderConversations();
     renderMessages();
     queryInput.value = state.currentConversation._draft || '';
+    updateChatControls();
     queryInput.focus();
     emptyState.style.display = 'flex';
     return;
@@ -159,6 +160,7 @@ function newConversation() {
     renderConversations();
     renderMessages();
     queryInput.value = reusable._draft || '';
+    updateChatControls();
     queryInput.focus();
     emptyState.style.display = 'flex';
     return;
@@ -179,6 +181,7 @@ function newConversation() {
   renderConversations();
   renderMessages();
   queryInput.value = '';
+  updateChatControls();
   queryInput.focus();
   emptyState.style.display = 'flex';
 }
@@ -254,6 +257,8 @@ function renderConversations() {
         renderMessages();
         queryInput.value = target._draft || '';
         autoResize(queryInput);
+        updateChatControls();
+        recoverPendingAnswer(target);
         closeSidebar();
       }
     });
@@ -287,6 +292,7 @@ function deleteConversation(convId) {
   renderMessages();
   queryInput.value = state.currentConversation?._draft || '';
   autoResize(queryInput);
+  updateChatControls();
 
   if (deletedConv.sessionId) {
     scopedFetch('/conversation/' + encodeURIComponent(deletedConv.sessionId), {

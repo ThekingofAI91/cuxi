@@ -9,19 +9,11 @@ const state = {
   sessionId: crypto.randomUUID(),
   conversations: [],
   currentConversation: null,
-  isLoading: false,
   currentScene: 'persona',
   view: 'home',
   currentCharacter: 'jung',
   characters: [],
-  _msgQueue: [],
   _animateFromIndex: 0,
-  _pendingQuestions: [],
-  _streamingText: '',
-  _isStreaming: false,
-  _gotToken: false,
-  _reqStart: 0,
-  _regenVariants: null,   // 重新生成时暂存的历史版本（重答完成后并入新消息）
   _ttsIdx: -1,            // 正在朗读的消息下标（-1 = 未在朗读）
 };
 

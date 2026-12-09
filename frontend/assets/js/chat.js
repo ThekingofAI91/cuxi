@@ -29,6 +29,8 @@ function openingBubbleHTML(text) {
 }
 
 function renderMessages() {
+  const request = activeChatRequest();
+  updateChatControls();
   emptyState.style.display = 'none';
   const msgs = state.currentConversation?.messages || [];
   updateEmptyLayout();
@@ -88,7 +90,7 @@ function renderMessages() {
                 <span>第 ${vIdx + 1}/${variants.length} 版</span>
                 <button class="msg-act" type="button" data-variant-idx="${i}" data-variant-dir="1" ${vIdx >= variants.length - 1 ? 'disabled' : ''}>›</button>
               </div>` : '';
-      const actions = (i === lastAssistantIdx && !state.isLoading) ? `
+      const actions = (i === lastAssistantIdx && !request) ? `
               <div class="msg-actions">
                 <button class="msg-act" type="button" data-regen="1" title="换个说法，重新回答这条消息">↻ 重新生成</button>
                 <button class="msg-act${state._ttsIdx === i ? ' tts-on' : ''}" type="button" data-tts-idx="${i}" title="朗读这段回答">${state._ttsIdx === i ? '停止' : '朗读'}</button>
@@ -128,7 +130,7 @@ function renderMessages() {
 
   state._animateFromIndex = msgs.length;
 
-  if (state.isLoading) {
+  if (request) {
     const icon = getAssistantIcon();
     html += `
       <div class="message-group" id="thinkingIndicator">
@@ -149,7 +151,7 @@ function renderMessages() {
   // 失败消息附带"重试"：一键重发刚才的问题（先移除失败轮次，避免消息重复）
   chatScroll.querySelectorAll('.err-retry').forEach(btn => {
     btn.addEventListener('click', () => {
-      if (state.isLoading) return;
+      if (activeChatRequest() || state.currentConversation?.pendingTurn) return;
       const q = btn.dataset.retryQuery;
       if (!q || !state.currentConversation) return;
       const msgs = state.currentConversation.messages;
@@ -177,181 +179,228 @@ function renderMessages() {
     btn.addEventListener('click', () =>
       switchVariant(Number(btn.dataset.variantIdx), Number(btn.dataset.variantDir)));
   });
+  if (request?.text) updateStreamingBubble();
+  else if (request?.hint) updateThinkingText(request.hint);
   scrollToBottom();
 }
 
 // ============================================================
 // SSE 查询
 // ============================================================
-async function sendQuery(query, opts = {}) {
-  if (state.isLoading || !query.trim()) return;
+const chatRequests = new Map();
 
-  // 对话归属当前角色，历史列表据此显示头像
-  if (state.currentConversation) {
-    state.currentConversation.characterId = state.currentCharacter;
-  }
+function activeChatRequest() {
+  return chatRequests.get(state.currentConversation?.id);
+}
 
-  // 发送前统计完整问答对数：随请求告诉后端"用户此刻看到的对话就到第几轮"，
-  // 后端把存储的历史截断到同一位置（编辑历史消息后两端才能保持一致；
-  // 正常发送时该值与后端现状一致，截断是空操作，不会丢轮次）
-  let completePairs = 0;
-  const msgsBefore = state.currentConversation?.messages || [];
-  for (let i = 0; i < msgsBefore.length; i++) {
-    if (msgsBefore[i].type === 'user' && msgsBefore[i + 1]?.type === 'assistant') {
-      completePairs++; i++;
+function updateChatControls() {
+  const request = activeChatRequest();
+  sendBtn.disabled = !!request || !!state.currentConversation?.pendingTurn || !queryInput.value.trim();
+  const stop = document.getElementById('stopChatBtn');
+  sendBtn.hidden = !!request;
+  stop.hidden = !request;
+  stop.disabled = !request?.started || !!request.stopping;
+  const status = request ? '生成中' : state.currentConversation?.pendingTurn ? '正在恢复上一轮' : '';
+  setStatus(status ? 'busy' : 'idle', status);
+}
+
+function chatHistory(messages) {
+  const history = [];
+  for (let index = 0; index + 1 < messages.length; index++) {
+    const user = messages[index];
+    const assistant = messages[index + 1];
+    if (user.type === 'user' && assistant.type === 'assistant') {
+      history.push({ type: 'user', content: user.content }, { type: 'assistant', content: assistant.content });
+      index++;
     }
   }
+  return history;
+}
 
-  addMessage('user', query);
+function assistantVersion(message) {
+  const { variants, variantIndex, ...extra } = message.extra || {};
+  return { content: message.content, extra };
+}
+
+function answerVersions(message) {
+  const versions = message.extra?.variants;
+  if (!versions?.length) return [assistantVersion(message)];
+  return versions.map((version, index) => typeof version === 'string'
+    ? { content: version, extra: index === versions.length - 1 ? assistantVersion(message).extra : {} }
+    : version);
+}
+
+function writeChatAnswer(conversation, pending, answer, recovered = false) {
+  if (!state.conversations.includes(conversation) || conversation.pendingTurn?.turnId !== pending.turnId) return;
+  const messages = conversation.messages;
+  const version = {
+    content: answer.final_answer,
+    extra: {
+      turn_id: pending.turnId,
+      agents: answer.route_history || [],
+      graph_used: !!answer.graph_used,
+      doc_map: answer.doc_map || [],
+      citations: answer.citations || '',
+      recovered,
+    },
+  };
+  const index = messages.findIndex(message => message.type === 'user' && message.extra?.turn_id === pending.userTurnId);
+  if (index < 0) return;
+  const prior = pending.regenerate && messages[index + 1]?.type === 'assistant' ? messages[index + 1] : null;
+  if (prior) {
+    const versions = [...answerVersions(prior), version];
+    messages[index + 1] = {
+      type: 'assistant', content: version.content, time: Date.now(),
+      extra: { ...version.extra, variants: versions, variantIndex: versions.length - 1 },
+    };
+  } else if (messages[index + 1]?.type !== 'assistant') {
+    messages.splice(index + 1, 0, { type: 'assistant', ...version, time: Date.now() });
+  }
+  delete conversation.pendingTurn;
+  saveState();
+}
+
+function failChatTurn(conversation, pending, message, retry = false) {
+  if (!state.conversations.includes(conversation) || conversation.pendingTurn?.turnId !== pending.turnId) return;
+  delete conversation.pendingTurn;
+  conversation.messages.push({
+    type: retry ? 'error' : 'system',
+    content: message,
+    extra: retry && !pending.regenerate ? { retryQuery: pending.query } : {},
+    time: Date.now(),
+  });
+  saveState();
+}
+
+async function sendQuery(query, options = {}) {
+  if (activeChatRequest() || !query.trim()) return;
+  if (!state.currentConversation) newConversation();
+  const conversation = state.currentConversation;
+  const sessionId = conversation.sessionId || state.sessionId;
+  if (!sessionId || conversation.pendingTurn) return;
+  conversation.sessionId = sessionId;
+  const messages = conversation.messages;
+  const turnId = crypto.randomUUID();
+  const originalUser = options.user;
+  if (originalUser) {
+    originalUser.extra ||= {};
+    originalUser.extra.turn_id ||= crypto.randomUUID();
+  }
+  const history = chatHistory(originalUser ? messages.slice(0, messages.indexOf(originalUser)) : messages);
+  const pending = {
+    turnId, query, regenerate: !!originalUser,
+    userTurnId: originalUser?.extra.turn_id || turnId,
+  };
+  if (!originalUser) {
+    messages.push({ type: 'user', content: query, extra: { turn_id: turnId }, time: Date.now() });
+    if (messages.length === 1) conversation.title = query.slice(0, 30) + (query.length > 30 ? '…' : '');
+  }
+  conversation.pendingTurn = pending;
+  const request = { conversation, sessionId, turnId, started: false, stopping: false, text: '', hint: '' };
+  chatRequests.set(conversation.id, request);
+  conversation._draft = '';
   queryInput.value = '';
   autoResize(queryInput);
-  sendBtn.disabled = true;
-  state.isLoading = true;
-  state._streamingText = '';
-  state._isStreaming = true;
-  state._gotToken = false;
-  state._reqStart = Date.now();
-  setStatus('busy', '思考中');
-
-  const waitTimer = setInterval(() => {
-    if (state._gotToken || !state.isLoading) return;
-    const secs = Math.max(1, Math.round((Date.now() - state._reqStart) / 1000));
-    updateThinkingText(`思考中 ${secs}s`);
-  }, 15000);
+  saveState();
+  renderConversations();
   renderMessages();
 
+  const answer = {};
+  let ended = false;
+  let definitiveFailure = false;
   try {
-    const body = { query, session_id: state.sessionId, character_id: state.currentCharacter };
-    body.truncate_to_turns = completePairs;
-    if (opts.regenerate) body.regenerate = true;
-    const msgs = state.currentConversation?.messages || [];
-    const pairedHistory = [];
-    for (let i = 0; i < msgs.length; i++) {
-      const m = msgs[i];
-      if (m.type !== 'user' && m.type !== 'assistant') continue;
-      if (m.type === 'user') {
-        const next = msgs[i + 1];
-        if (next && next.type === 'assistant') {
-          pairedHistory.push({ type: 'user', content: m.content });
-          pairedHistory.push({ type: 'assistant', content: next.content });
-          i++;
-        }
-      } else {
-        pairedHistory.push({ type: 'assistant', content: m.content });
-      }
-    }
-    body.history = pairedHistory;
-
-    const resp = await scopedFetch('/persona/query', {
+    const body = {
+      query, session_id: sessionId, character_id: conversation.characterId || state.currentCharacter,
+      turn_id: turnId, history, truncate_to_turns: history.length / 2,
+      regenerate: pending.regenerate, variant_of: options.variantOf || null,
+    };
+    const response = await scopedFetch('/persona/query', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     });
-    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-
-    const reader = resp.body.getReader();
+    if (!response.ok) {
+      definitiveFailure = true;
+      const data = await response.json().catch(() => ({}));
+      throw new Error(data.detail || 'HTTP ' + response.status);
+    }
+    const reader = response.body.getReader();
     const decoder = new TextDecoder();
-    let fullContent = '';
-    let routeHistory = [];
-    let graphUsedThisTurn = false;
-    let docMapThisTurn = null;
-    // 核查报告单独承载：它是元信息，不能并入正文（并入后会被当成角色说的话）
-    let citationsThisTurn = '';
     let buffer = '';
+
+    function onEvent(line) {
+      if (!line.startsWith('data: ')) return;
+      let event;
+      try { event = JSON.parse(line.slice(6)); } catch { return; }
+      switch (event.type) {
+        case 'start':
+          request.started = true;
+          if (activeChatRequest() === request) updateChatControls();
+          break;
+        case 'token':
+          request.text += event.content || '';
+          if (activeChatRequest() === request) updateStreamingBubble();
+          break;
+        case 'thinking':
+        case 'agent_done':
+          request.hint = event.content || '正在' + (AGENT_STEP_LABELS[event.agent] || '处理') + '…';
+          if (activeChatRequest() === request) updateThinkingText(request.hint);
+          break;
+        case 'trace': answer.route_history = event.route_history; break;
+        case 'result':
+        case 'questions':
+          answer.final_answer = event.content;
+          answer.graph_used = event.graph_used;
+          answer.doc_map = event.doc_map;
+          break;
+        case 'citations': answer.citations = event.content; break;
+        case 'stopped':
+          failChatTurn(conversation, pending, '已停止生成。', true);
+          break;
+        case 'error':
+          definitiveFailure = true;
+          throw new Error(event.content);
+        case 'end': ended = true; break;
+      }
+    }
 
     while (true) {
       const { done, value } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
+      buffer += value ? decoder.decode(value, { stream: true }) : decoder.decode();
       const parts = buffer.split('\n\n');
       buffer = parts.pop();
-      for (const line of parts) {
-        if (!line.startsWith('data: ')) continue;
-        let data;
-        try { data = JSON.parse(line.slice(6)); } catch (e) { continue; }
-        switch (data.type) {
-          case 'thinking': updateThinkingText(data.content); break;
-          case 'token':
-            state._gotToken = true;
-            state._streamingText += data.content || '';
-            updateStreamingBubble();
-            break;
-          case 'agent_done': updateThinkingText(`正在${AGENT_STEP_LABELS[data.agent] || '处理'}…`); break;
-          case 'trace': routeHistory = data.route_history || []; break;
-          case 'result': fullContent = data.content || ''; graphUsedThisTurn = !!data.graph_used; docMapThisTurn = data.doc_map || null; break;
-          case 'citations':
-            // 核查报告不并入正文：并入后它会成为"角色说的话"的一部分，
-            // 连寒暄（"你来了。秋夜山深…"）后面都会跟着一张引用可信度评分表。
-            // 改由 extra.citations 单独承载，渲染时默认折叠，且仅当正文真的
-            // 引用了资料（含 [n] 角标）时才展示。
-            if (data.content) {
-              citationsThisTurn = data.content;
-              graphUsedThisTurn = !!data.graph_used || graphUsedThisTurn;
-            }
-            break;
-          case 'questions':
-            fullContent = data.content || '';
-            state._pendingQuestions = data.questions || [];
-            graphUsedThisTurn = !!data.graph_used;
-            docMapThisTurn = data.doc_map || docMapThisTurn;
-            break;
-          case 'error': throw new Error(data.content);
-        }
+      parts.forEach(onEvent);
+      if (done) {
+        if (buffer.trim()) onEvent(buffer);
+        break;
       }
     }
-
-    if (buffer.trim().startsWith('data: ')) {
-      try {
-        const data = JSON.parse(buffer.trim().slice(6));
-        if (data.type === 'result') { fullContent = data.content || ''; graphUsedThisTurn = !!data.graph_used; docMapThisTurn = data.doc_map || docMapThisTurn; }
-        if (data.type === 'questions') { fullContent = data.content || ''; state._pendingQuestions = data.questions || []; graphUsedThisTurn = !!data.graph_used; docMapThisTurn = data.doc_map || docMapThisTurn; }
-      } catch (e) { /* 忽略 */ }
-    }
-
-    state._isStreaming = false;
-    state._streamingText = '';
-    state.isLoading = false;
-    clearInterval(waitTimer);
-
-    if (fullContent) {
-      const msgData = {
-        type: 'assistant',
-        content: fullContent,
-        extra: { agents: routeHistory, sceneIcon: getAssistantIcon(), graph_used: graphUsedThisTurn, doc_map: docMapThisTurn, citations: citationsThisTurn || null },
-      };
-      // 重新生成：把历史版本带上，前端可在各版本之间切换回看
-      if (state._regenVariants && state._regenVariants.length) {
-        msgData.extra.variants = [...state._regenVariants, fullContent];
-        msgData.extra.variantIndex = msgData.extra.variants.length - 1;
-        state._regenVariants = null;
-      }
-      state._msgQueue = [msgData];
-      graphUsedThisTurn = false;
-      docMapThisTurn = null;
-      citationsThisTurn = '';
-      await processMessageQueue();
-    } else {
-      addMessage('system', '查询完成，但未返回内容。');
-      renderMessages();
-    }
-
-  } catch (err) {
-    state._isStreaming = false;
-    state._streamingText = '';
-    state.isLoading = false;
-    clearInterval(waitTimer);
-    addMessage('error', `查询失败：${err.message}，可点击"重试"再次发送。`, { retryQuery: query });
+    if (ended && answer.final_answer) writeChatAnswer(conversation, pending, answer);
+    else if (ended) failChatTurn(conversation, pending, '本轮未返回回答。', true);
+  } catch (error) {
+    if (definitiveFailure) failChatTurn(conversation, pending, '查询失败：' + error.message, true);
+  } finally {
+    chatRequests.delete(conversation.id);
+    if (state.currentConversation === conversation) renderMessages();
+    if (conversation.pendingTurn?.turnId === turnId) recoverPendingAnswer(conversation);
   }
+}
 
-  state.isLoading = false;
-  renderMessages();
-  const leftover = document.getElementById('thinkingIndicator');
-  if (leftover) leftover.remove();
-  const leftoverBubble = document.getElementById('streamingBubble');
-  if (leftoverBubble) leftoverBubble.remove();
-  sendBtn.disabled = !queryInput.value.trim();
-  autoResize(queryInput);
-  setStatus('idle', '');
+async function stopActiveChat() {
+  const request = activeChatRequest();
+  if (!request?.started || request.stopping) return;
+  request.stopping = true;
+  updateChatControls();
+  try {
+    const path = '/conversation/' + encodeURIComponent(request.sessionId) + '/turns/' + encodeURIComponent(request.turnId) + '/stop';
+    const response = await scopedFetch(path, { method: 'POST' });
+    if (!response.ok) throw new Error();
+  } catch {
+    toast('停止失败，请重试');
+  } finally {
+    request.stopping = false;
+    if (activeChatRequest() === request) updateChatControls();
+  }
 }
 
 function setStatus(mode, text) {
@@ -369,41 +418,21 @@ function setStatus(mode, text) {
 // 对话操作：重新生成 / 编辑历史 / 版本切换 / 朗读
 // ============================================================
 
-// 重新生成最后一条回答：移除最后一轮问答，带着历史版本重发同一问题。
-// 后端会作废旧答案（弹出最后一轮 + 跳过答案缓存），给出一个新的回答；
-// 旧回答保留在消息的 variants 里，可用 ‹ › 随时切回。
 async function regenerateLast() {
-  if (state.isLoading || !state.currentConversation) return;
-  const msgs = state.currentConversation.messages;
-  let ai = -1;
-  for (let i = msgs.length - 1; i >= 0; i--) {
-    if (msgs[i].type === 'assistant') { ai = i; break; }
-  }
-  if (ai <= 0 || msgs[ai - 1].type !== 'user') return;
-
-  const prevVariants = (msgs[ai].extra?.variants && msgs[ai].extra.variants.length)
-    ? msgs[ai].extra.variants.slice() : [msgs[ai].content];
-  const q = msgs[ai - 1].content;
-
-  // 正在朗读的消息若被移除，先停止朗读
-  if (state._ttsIdx >= ai - 1) { stopTTS(); }
-
-  msgs.splice(ai - 1, 2);
-  state._animateFromIndex = Math.min(msgs.length, ai - 1);
-  state._regenVariants = prevVariants;
-  saveState();
-  renderMessages();
-  try {
-    await sendQuery(q, { regenerate: true });
-  } finally {
-    state._regenVariants = null;
-  }
+  const conversation = state.currentConversation;
+  if (!conversation || activeChatRequest() || conversation.pendingTurn) return;
+  const messages = conversation.messages;
+  const answerIndex = messages.findLastIndex(message => message.type === 'assistant');
+  const user = messages[answerIndex - 1];
+  if (answerIndex < 1 || user?.type !== 'user') return;
+  if (state._ttsIdx >= answerIndex - 1) stopTTS();
+  await sendQuery(user.content, { user, variantOf: messages[answerIndex].extra?.turn_id });
 }
 
 // 编辑某条历史消息：该消息及其之后的对话作废，内容放回输入框修改后重发。
 // 重发时 sendQuery 会自动携带 truncate_to_turns，后端同步截断存储的历史。
 function editUserMessage(idx) {
-  if (state.isLoading || !state.currentConversation) return;
+  if (activeChatRequest() || state.currentConversation?.pendingTurn || !state.currentConversation) return;
   const msgs = state.currentConversation.messages;
   const msg = msgs[idx];
   if (!msg || msg.type !== 'user') return;
@@ -421,15 +450,16 @@ function editUserMessage(idx) {
 
 // 多版本回答切换：把指定版本设为当前内容（历史配对随 msg.content 走）
 function switchVariant(idx, dir) {
-  if (state.isLoading || !state.currentConversation) return;
+  if (activeChatRequest() || state.currentConversation?.pendingTurn || !state.currentConversation) return;
   const msg = state.currentConversation.messages[idx];
   const variants = msg?.extra?.variants;
   if (!variants || variants.length < 2) return;
   const cur = msg.extra.variantIndex ?? variants.length - 1;
   const next = cur + dir;
   if (next < 0 || next >= variants.length) return;
-  msg.extra.variantIndex = next;
-  msg.content = variants[next];
+  const versions = answerVersions(msg);
+  msg.extra = { ...versions[next].extra, variants: versions, variantIndex: next };
+  msg.content = versions[next].content;
   saveState();
   renderMessages();
 }
@@ -497,7 +527,8 @@ function updateStreamingBubble() {
   }
   if (bubble) {
     const contentEl = document.getElementById('streamingContent');
-    if (contentEl) contentEl.innerHTML = renderMarkdownLite(isImmersiveTheme() ? stripMetaSections(state._streamingText) : state._streamingText);
+    const text = activeChatRequest()?.text || '';
+    if (contentEl) contentEl.innerHTML = renderMarkdownLite(isImmersiveTheme() ? stripMetaSections(text) : text);
     scrollToBottom();
   }
 }
@@ -553,97 +584,49 @@ function renderMarkdownLite(text, docMap) {
 }
 
 // ============================================================
-// 消息队列
+// 按轮次恢复断线前已保存的回答
 // ============================================================
-async function processMessageQueue() {
-  const streamingBubble = document.getElementById('streamingBubble');
-  if (streamingBubble) streamingBubble.remove();
+const recoveringChatTurns = new Set();
 
-  while (state._msgQueue.length > 0) {
-    const msgData = state._msgQueue.shift();
-    if (!state.currentConversation) newConversation();
-    state.currentConversation.messages.push({ ...msgData, time: Date.now() });
-    renderMessages();
-    if (state._msgQueue.length > 0) {
-      await new Promise(r => setTimeout(r, 700));
-    }
+async function recoverPendingAnswer(conversation = state.currentConversation) {
+  if (!conversation?.sessionId || chatRequests.has(conversation.id)) return;
+  const last = conversation.messages.at(-1);
+  if (!conversation.pendingTurn && last?.type === 'user' && last.extra?.turn_id) {
+    conversation.pendingTurn = { turnId: last.extra.turn_id, userTurnId: last.extra.turn_id, query: last.content };
   }
-  saveState();
-}
-
-// ============================================================
-// 刷新后恢复未收到的回答
-// ============================================================
-async function recoverPendingAnswer() {
-  const conv = state.currentConversation;
-  if (!conv || !conv.sessionId) return;
-  const msgs = conv.messages || [];
-  if (msgs.length === 0) return;
-  const last = msgs[msgs.length - 1];
-  if (last.type !== 'user') return;
-
-  const pendingQuery = last.content;
-  const systemMsg = {
-    type: 'system',
-    content: '检测到上一轮回答未收到，正在从后端恢复…',
-    extra: {},
-    time: Date.now(),
-  };
-  msgs.push(systemMsg);
-  saveState();
-  renderMessages();
-
-  const url = '/conversation/pending/' + encodeURIComponent(conv.sessionId);
-  const deadline = Date.now() + 120000;
-  while (Date.now() < deadline) {
-    if (state.currentConversation !== conv) return;
-    if (!state.conversations.includes(conv)) return;
-    if (msgs[msgs.length - 1] !== systemMsg) return;
-    try {
-      const resp = await fetch(url);
-      if (resp.ok) {
-        const data = await resp.json();
-        if (data.final_answer && data.query === pendingQuery) {
-          if (state.currentConversation !== conv) return;
-          const idx = msgs.indexOf(systemMsg);
-          if (idx === -1) return;
-          msgs.splice(idx, 1, {
-            type: 'assistant',
-            content: data.final_answer,
-            extra: {
-              agents: data.route_history || [],
-              sceneIcon: getAssistantIcon(),
-              recovered: true,
-            },
-            time: Date.now(),
-          });
-          if (data.info_gap_questions && data.info_gap_questions.length > 0) {
-            state._pendingQuestions = data.info_gap_questions;
+  const pending = conversation.pendingTurn;
+  if (!pending || recoveringChatTurns.has(conversation.id)) return;
+  recoveringChatTurns.add(conversation.id);
+  const path = '/conversation/pending/' + encodeURIComponent(conversation.sessionId)
+    + '?turn_id=' + encodeURIComponent(pending.turnId);
+  try {
+    const deadline = Date.now() + 120000;
+    while (Date.now() < deadline && state.conversations.includes(conversation) && conversation.pendingTurn === pending) {
+      try {
+        const response = await scopedFetch(path);
+        if (response.ok) {
+          const data = await response.json();
+          if (data.final_answer && data.turn_id === pending.turnId) {
+            writeChatAnswer(conversation, pending, data, true);
+            return;
           }
-          saveState();
-          renderMessages();
-          scrollToBottom();
+          if (['stopped', 'failed', 'interrupted'].includes(data.status)) {
+            failChatTurn(conversation, pending, data.status === 'stopped' ? '已停止生成。' : '上一轮未完成。', true);
+            return;
+          }
+        } else if (response.status === 404) {
+          failChatTurn(conversation, pending, '找不到上一轮生成记录。', true);
           return;
         }
-        if (data.final_answer && data.query !== pendingQuery) {
-          systemMsg.content = '上一轮回答未能恢复（与当前问题不匹配），请重新提问。';
-          saveState();
-          renderMessages();
-          return;
-        }
-      }
-    } catch (e) { /* 网络瞬时错误，继续轮询 */ }
-    await new Promise(r => setTimeout(r, 2000));
+      } catch { /* 短暂断线后继续查询同一轮 */ }
+      await new Promise(resolve => setTimeout(resolve, 2000));
+    }
+    failChatTurn(conversation, pending, '未能恢复上一轮回答。', true);
+  } finally {
+    recoveringChatTurns.delete(conversation.id);
+    if (state.currentConversation === conversation) renderMessages();
   }
-  systemMsg.content = '等待超时，上一轮回答未能恢复，请重新提问。';
-  saveState();
-  renderMessages();
 }
-
-// ============================================================
-// 事件绑定
-// ============================================================
-// ============ 使用须知弹层 ============
 const noticeModal = document.getElementById('noticeModal');
 function openNotice() { noticeModal.hidden = false; }
 function closeNotice() { noticeModal.hidden = true; }
@@ -654,6 +637,7 @@ noticeModal.addEventListener('click', (e) => { if (e.target === noticeModal) clo
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeNotice(); });
 
 sendBtn.addEventListener('click', () => sendQuery(queryInput.value));
+document.getElementById('stopChatBtn').addEventListener('click', stopActiveChat);
 
 queryInput.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && !e.shiftKey) {
@@ -664,7 +648,7 @@ queryInput.addEventListener('keydown', (e) => {
 
 queryInput.addEventListener('input', () => {
   autoResize(queryInput);
-  sendBtn.disabled = !queryInput.value.trim() || state.isLoading;
+  updateChatControls();
 });
 
 newChatBtn.addEventListener('click', () => { newConversation(); closeSidebar(); });

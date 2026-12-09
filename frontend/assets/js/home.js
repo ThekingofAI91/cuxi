@@ -260,11 +260,8 @@ function enterChat(charId) {
     renderMessages();
   }
   // 刷新恢复推迟到进入对话归属角色时才执行，避免首页后台发请求
-  if (!state._pendingRecovered) {
-    const conv = state.currentConversation;
-    if (conv && (conv.messages || []).length > 0 && getConversationCharacter(conv) === charId) {
-      state._pendingRecovered = true;
-      recoverPendingAnswer();
-    }
+  const conv = state.currentConversation;
+  if (conv && getConversationCharacter(conv) === charId) {
+    recoverPendingAnswer(conv);
   }
 }
