@@ -56,7 +56,7 @@ from src.core.config import settings
 from src.core.state import AgentState
 from src.core.session_store import get_store as _get_session_store
 from src.core.logger import get_logger, set_request_id, stages_begin, stage_mark, stages_snapshot
-from src.core.content_filter import contains_sensitive, sanitize_output, refusal_message
+from src.core.content_filter import StreamContentFilter, contains_sensitive, sanitize_output, refusal_message
 from src.core.monitor import get_monitor
 from src.core.feedback import get_feedback_store
 from src.core import accounts
@@ -1321,8 +1321,12 @@ async def persona_query_endpoint(http_request: Request, request: PersonaQueryReq
         was_cache_hit = False
 
         _first_token_at: list[float] = []
+        content_filter = StreamContentFilter()
 
         async def stream_callback(token: str):
+            token = content_filter.feed(token)
+            if not token:
+                return
             # 首字延迟：只记第一次 token 到达的时刻
             if not _first_token_at:
                 _first_token_at.append(time.time())
@@ -1468,22 +1472,28 @@ async def persona_query_endpoint(http_request: Request, request: PersonaQueryReq
                 else:
                     accumulated = await run_chat_agent(initial_state, on_stage=_on_stage)
 
+                tail = content_filter.finish()
+                if tail:
+                    await token_queue.put(tail)
                 answer = accumulated.get("final_answer", "")
                 info_gap_qs = accumulated.get("info_gap_questions")
                 if answer:
-                    answer = sanitize_output(answer)
+                    blocked = content_filter.blocked or contains_sensitive(answer)
+                    if blocked:
+                        answer = refusal_message()
+                        info_gap_qs = None
                     saved = accept_answer({
                         "route_history": accumulated.get("route_history", []),
                         "final_answer": answer,
                         "analysis": accumulated.get("analysis", ""),
-                        "retrieved_docs": accumulated.get("retrieved_docs", []),
+                        "retrieved_docs": [] if blocked else accumulated.get("retrieved_docs", []),
                         "info_gap_questions": info_gap_qs,
-                        "graph_used": bool(accumulated.get("graph_used", False)),
+                        "graph_used": not blocked and bool(accumulated.get("graph_used", False)),
                         # 编号在证据进入模型时已定（framework/chat_agent.py 的 sink["doc_map"]），
                         # 这里原样转发，不再对累计 docs 重编号——重编会让角标指错资料。
                         # 只有上游没带清单时（测试 mock / 旧实现）才按 docs 现算一份。
                         "doc_map": (
-                            accumulated["doc_map"] if "doc_map" in accumulated
+                            [] if blocked else accumulated["doc_map"] if "doc_map" in accumulated
                             else _build_doc_map(accumulated.get("retrieved_docs", []) or [])
                         ),
                     })
@@ -2316,14 +2326,15 @@ async def persona_legend_act(http_request: Request, legend_id: str,
         # ★状态块（<<<STATE … STATE>>>）在流式过程中就被摘掉，玩家看不到。
         # 在流里摘而不是等流完再切：前端边收边渲染，晚切会让状态块在界面上闪一下。
         sieve = LegendStatePatchFilter()
+        content_filter = StreamContentFilter()
         parts: list[str] = []
         try:
             async for token in legend_stream_turn(save, None if is_opening else action):
-                visible = sieve.feed(token)
+                visible = content_filter.feed(sieve.feed(token))
                 if visible:
                     parts.append(visible)
                     yield _legend_event({"type": "token", "content": visible})
-            rest = sieve.finish()
+            rest = content_filter.feed(sieve.finish()) + content_filter.finish()
             if rest:
                 parts.append(rest)
                 yield _legend_event({"type": "token", "content": rest})
@@ -2336,7 +2347,7 @@ async def persona_legend_act(http_request: Request, legend_id: str,
             yield _legend_event({"type": "end", "legend_id": legend_id})
             return
 
-        text = sanitize_output("".join(parts).strip())
+        text = refusal_message() if content_filter.blocked else sanitize_output("".join(parts).strip())
         if not text:
             yield _legend_event({
                 "type": "error",
@@ -2360,7 +2371,7 @@ async def persona_legend_act(http_request: Request, legend_id: str,
         # 代价是漏块的那一轮要多等约 6 秒（正文已经流式显示出来了，不影响阅读）。
         changed: dict = {"state": {}, "only": {}}
         source = ""
-        if save.has_state():
+        if save.has_state() and not content_filter.blocked:
             source = "block" if sieve.blocks else "extract"
             try:
                 patch = sieve.patch()

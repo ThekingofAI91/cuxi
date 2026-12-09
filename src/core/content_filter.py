@@ -46,3 +46,34 @@ def sanitize_output(text: str) -> str:
 
 def refusal_message() -> str:
     return _REFUSAL
+
+
+class StreamContentFilter:
+    """在发送前检查完整词及跨块词，暂存仍可能组成敏感词的尾部。"""
+
+    def __init__(self):
+        self._tail = ""
+        self.blocked = False
+
+    def feed(self, text: str) -> str:
+        if self.blocked:
+            return ""
+        pending = self._tail + text
+        if contains_sensitive(pending):
+            self._tail = ""
+            self.blocked = True
+            return ""
+        keep = max(
+            (size for word in _BANNED_PATTERNS for size in range(1, len(word))
+             if pending.endswith(word[:size])),
+            default=0,
+        )
+        if not keep:
+            self._tail = ""
+            return pending
+        self._tail = pending[-keep:]
+        return pending[:-keep]
+
+    def finish(self) -> str:
+        tail, self._tail = self._tail, ""
+        return "" if self.blocked else tail

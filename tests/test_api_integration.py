@@ -201,6 +201,24 @@ def test_stop_prevents_inflight_answer_from_replacing_the_saved_version(client, 
     asyncio.run(exercise())
 
 
+def test_chat_filters_cross_chunk_content_before_sse(client, monkeypatch):
+    from framework import chat_agent
+
+    c, _ = client
+
+    async def reply(state, **kwargs):
+        await state["stream_callback"]("前文。洗")
+        await state["stream_callback"]("钱。后文。")
+        return {"final_answer": "前文。洗钱。后文。"}
+
+    monkeypatch.setattr(chat_agent, "run_chat_agent", reply)
+    response = c.post("/persona/query", json={"query": "你好", "session_id": "filter-chunks"})
+    stream = _sse_events(response)
+    assert "".join(event["content"] for event in stream if event["type"] == "token") == "前文。"
+    result = next(event for event in stream if event["type"] == "result")
+    assert result["content"] == routes.refusal_message()
+
+
 def test_account_boundaries_cover_chat_roundtable_legend_and_cards(client, tmp_path, monkeypatch):
     from scenes.persona_chat import custom_store, legend_store
 
