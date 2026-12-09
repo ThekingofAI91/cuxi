@@ -17,7 +17,7 @@
 <link rel="stylesheet" href="/assets/css/main.css?v=2026120902" />
 <link rel="stylesheet" href="/assets/css/premium.css?v=2026120703" />
 <link rel="stylesheet" href="/assets/css/scenes.css?v=2026120701" />
-<link rel="stylesheet" href="/assets/css/lobby-design.css?v=2026120720" />
+<link rel="stylesheet" href="/assets/css/lobby-design.css?v=2026120903" />
 <link rel="stylesheet" href="/assets/css/landing.css?v=2026120803" />
 <link rel="stylesheet" href="/assets/css/stage-design.css?v=2026120713" />
 <link rel="stylesheet" href="/assets/css/chat-design.css?v=2026120802" />
@@ -61,7 +61,6 @@
             <p class="landing-headline">找个人，<br>好好聊聊。</p>
             <p class="landing-description">问王阳明怎么做一个决定，也可以和荣格聊聊昨晚的梦。选一个人，从你想问的第一句话开始。</p>
             <button class="landing-button" id="introCtaBtn" data-zone="all" type="button">选一位对话者 <span class="landing-arrow" aria-hidden="true"></span></button>
-            <div class="landing-people" id="lobbyDirectory" aria-label="推荐对话角色"></div>
           </div>
         </div>
       </section>
@@ -108,13 +107,28 @@
   </div>
 
   <section class="home-stage select-stage" id="homeSelect" aria-hidden="true" data-order="1" inert>
-    <header class="lobby-bar">
+    <header class="lobby-bar cast-bar">
       <button class="select-back-home" id="selectBackHomeBtn" type="button">返回首页</button>
+      <h2 class="select-title" tabindex="-1">选一位对话者</h2>
       <button class="select-create" id="selectCreateBtn" type="button" hidden>创建人物</button>
     </header>
     <div class="cast-content">
-      <h2 class="select-title" tabindex="-1">选一位对话者</h2>
-      <div class="home-deck" id="homeDeck"></div>
+      <div class="cast-preview" id="castPreview" hidden>
+        <img class="cast-preview-art" id="castPreviewArt" alt="">
+        <div class="cast-preview-copy">
+          <div class="cast-preview-person" aria-live="polite">
+            <p class="cast-preview-ability" id="castPreviewAbility"></p>
+            <h3 id="castPreviewName"></h3>
+            <p class="cast-preview-review" id="castPreviewReview"></p>
+          </div>
+          <div class="cast-preview-actions">
+            <button class="cast-start" id="castStartBtn" type="button">开始对话 <span class="landing-arrow" aria-hidden="true"></span></button>
+            <button class="cast-details" id="castDetailsBtn" type="button">人物详情</button>
+          </div>
+        </div>
+      </div>
+      <div class="home-deck" id="homeDeck" role="group" aria-label="对话者"></div>
+      <p class="cast-empty" id="castEmpty" hidden>暂无可选的对话者。</p>
     </div>
   </section>
 
@@ -650,7 +664,7 @@
 </dialog>
 <script src="/assets/js/core.js?v=2026120901"></script>
 <script src="/assets/js/storage.js?v=2026120902"></script>
-<script src="/assets/js/home.js?v=2026120722"></script>
+<script src="/assets/js/home.js?v=2026120903"></script>
 <script src="/assets/js/conversations.js?v=2026120901"></script>
 <script src="/assets/js/chat.js?v=2026120903"></script>
 <script src="/assets/js/create.js?v=2026120901"></script>

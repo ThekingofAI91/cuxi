@@ -1,9 +1,9 @@
 const BG_SRC = {
-  jung: '/assets/bg/jung.webp',
-  adler: '/assets/bg/adler.webp',
+  jung: '/assets/rooms/jung.webp',
+  adler: '/assets/rooms/adler.webp',
   fengge: '/assets/bg/fengge.webp',
   zhangxuefeng: '/assets/bg/zhangxuefeng.webp',
-  wangyangming: '/assets/bg/wangyangming.webp',
+  wangyangming: '/assets/rooms/wangyangming.webp',
 };
 
 const HOME_META = {
@@ -20,28 +20,16 @@ function homeMeta(c) {
 }
 
 const landingNav = Array.from(homeIntro.querySelectorAll('.landing-nav a'));
-const lobbyDirectory = document.getElementById('lobbyDirectory');
 const introCtaBtn = document.getElementById('introCtaBtn');
+const castPreview = document.getElementById('castPreview');
+const castPreviewArt = document.getElementById('castPreviewArt');
+const castPreviewName = document.getElementById('castPreviewName');
+const castPreviewAbility = document.getElementById('castPreviewAbility');
+const castPreviewReview = document.getElementById('castPreviewReview');
+const castEmpty = document.getElementById('castEmpty');
 let landingScrollTop = null;
-
-function renderLobby() {
-  const all = state.characters.length ? state.characters : FALLBACK_CHARACTERS;
-  const people = ['wangyangming', 'jung', 'adler']
-    .map(id => all.find(person => person.id === id))
-    .filter(Boolean);
-  lobbyDirectory.innerHTML = (people.length ? people : all.slice(0, 3)).map(person => {
-    const art = Object.hasOwn(BG_SRC, person.id)
-      ? `<img src="${BG_SRC[person.id]}" alt="" width="28" height="28" decoding="async" loading="lazy">` : '';
-    return `<button class="landing-person" type="button" data-lobby-character="${escapeHtml(person.id)}">
-      ${art}<span>${escapeHtml(person.name)}</span>
-    </button>`;
-  }).join('');
-}
-
-lobbyDirectory.addEventListener('click', event => {
-  const button = event.target.closest('[data-lobby-character]');
-  if (button) homeOpenDetail(button.dataset.lobbyCharacter);
-});
+let previewedCharacter = null;
+let castCharacters = [];
 
 if ('IntersectionObserver' in window) {
   const observer = new IntersectionObserver(entries => {
@@ -80,30 +68,59 @@ function homeStage(name, moveFocus = false) {
 function homeCardHTML(c) {
   const meta = homeMeta(c);
   const art = Object.hasOwn(BG_SRC, c.id)
-    ? `<img class="home-card-art" src="${BG_SRC[c.id]}" alt="" loading="lazy" decoding="async">` : '';
-  return `<button class="home-card" data-char-id="${escapeHtml(c.id)}" type="button">
-      ${art}
-      <span class="hc-ability">${escapeHtml(meta.ability)}</span>
-      <span class="hc-name">${escapeHtml(c.name)}</span>
+    ? `<img class="home-card-art" src="${BG_SRC[c.id]}" alt="" loading="lazy" decoding="async">`
+    : `<span class="home-card-art cast-monogram" aria-hidden="true">${escapeHtml(nameMark(c.name))}</span>`;
+  return `<button class="home-card" data-char-id="${escapeHtml(c.id)}" type="button" aria-pressed="false" tabindex="-1">
+      <span class="cast-thumb">${art}</span>
+      <span class="cast-card-text">
+        <span class="hc-name">${escapeHtml(c.name)}</span>
+        <span class="hc-ability">${escapeHtml(meta.ability)}</span>
+      </span>
     </button>`;
+}
+
+function previewCharacter(character) {
+  previewedCharacter = character || null;
+  castPreview.hidden = !character;
+  castEmpty.hidden = Boolean(character);
+  if (!character) return;
+
+  const meta = homeMeta(character);
+  const art = Object.hasOwn(BG_SRC, character.id) ? BG_SRC[character.id] : '/assets/landing/waterside.webp';
+  if (castPreviewArt.getAttribute('src') !== art) castPreviewArt.src = art;
+  castPreview.dataset.character = character.id;
+  castPreviewName.textContent = character.name;
+  castPreviewAbility.textContent = meta.ability;
+  castPreviewReview.textContent = meta.review || character.description || '';
+
+  for (const card of homeDeck.querySelectorAll('.home-card')) {
+    const selected = card.dataset.charId === character.id;
+    card.setAttribute('aria-pressed', String(selected));
+    card.tabIndex = selected ? 0 : -1;
+  }
 }
 
 function renderDeck() {
   const all = state.characters.length > 0 ? state.characters : FALLBACK_CHARACTERS;
   const zone = state.homeZone;
-  const list = (zone && zone !== 'all') ? all.filter(c => (c.zone || 'education') === zone) : all;
+  castCharacters = (zone && zone !== 'all') ? all.filter(c => (c.zone || 'education') === zone) : all;
+  const hadFocus = homeDeck.contains(document.activeElement);
+  const preferredId = previewedCharacter?.id || state.currentCharacter;
+  homeDeck.innerHTML = castCharacters.map(homeCardHTML).join('');
+  previewCharacter(castCharacters.find(c => c.id === preferredId) || castCharacters[0]);
+  const selected = homeDeck.querySelector('[aria-pressed="true"]');
+  if (hadFocus) {
+    selected?.focus();
+  } else if (selected) {
+    const tray = homeDeck.getBoundingClientRect();
+    const card = selected.getBoundingClientRect();
+    homeDeck.scrollBy({
+      top: Math.min(0, card.top - tray.top) + Math.max(0, card.bottom - tray.bottom),
+      left: Math.min(0, card.left - tray.left) + Math.max(0, card.right - tray.right),
+      behavior: 'instant',
+    });
+  }
 
-  homeDeck.innerHTML = list.map(homeCardHTML).join('');
-
-  homeDeck.querySelectorAll('.home-card').forEach((el, i) => {
-    el.style.transitionDelay = (Math.min(i, 8) * 38) + 'ms';
-    el.addEventListener('click', () => homeOpenDetail(el.dataset.charId));
-  });
-  requestAnimationFrame(() => {
-    homeDeck.querySelectorAll('.home-card').forEach((el) => el.classList.add('is-in'));
-  });
-
-  // 「创建人物」不再占一张卡（会单独掉到第二排），改成标题行右侧的文字入口。
   if (selectCreateBtn) {
     const canCreate = (zone === 'entertainment' || !zone || zone === 'all');
     selectCreateBtn.hidden = !canCreate;
@@ -163,8 +180,7 @@ function homeOpenDetail(id) {
 function homeBackToSelect() {
   if (state.homeReturnStage === 'intro') {
     homeStage('intro');
-    Array.from(lobbyDirectory.querySelectorAll('[data-lobby-character]'))
-      .find(button => button.dataset.lobbyCharacter === state.homeSelectedId)?.focus({ preventScroll: true });
+    introCtaBtn.focus({ preventScroll: true });
   } else {
     homeStage('select');
     Array.from(homeDeck.querySelectorAll('.home-card'))
@@ -174,13 +190,11 @@ function homeBackToSelect() {
 
 function homeEnterChat() {
   if (!homeView || homeView.dataset.stage !== 'detail' || !state.homeSelectedId) return;
-  if (state.isLoading) return;
   enterChat(state.homeSelectedId);
 }
 
 function renderHome() {
   if (!homeView || homeView.classList.contains('hidden')) return;
-  if (homeView.dataset.stage === 'intro') renderLobby();
   if (homeView.dataset.stage === 'select') renderDeck();
 }
 
@@ -201,7 +215,35 @@ introCtaBtn.addEventListener('click', () => homeSelectZone(introCtaBtn.dataset.z
 homeIntro.querySelectorAll('[data-mode]').forEach(button => {
   button.addEventListener('click', () => openLobbyMode(button.dataset.mode));
 });
-renderLobby();
+homeDeck.addEventListener('click', event => {
+  const button = event.target.closest('.home-card');
+  if (button) previewCharacter(castCharacters.find(c => c.id === button.dataset.charId));
+});
+homeDeck.addEventListener('keydown', event => {
+  const card = event.target.closest('.home-card');
+  if (!card) return;
+  const index = castCharacters.findIndex(c => c.id === card.dataset.charId);
+  const last = castCharacters.length - 1;
+  const positions = {
+    ArrowUp: Math.max(index - 1, 0),
+    ArrowLeft: Math.max(index - 1, 0),
+    ArrowDown: Math.min(index + 1, last),
+    ArrowRight: Math.min(index + 1, last),
+    Home: 0,
+    End: last,
+  };
+  if (!Object.hasOwn(positions, event.key)) return;
+  event.preventDefault();
+  const next = positions[event.key];
+  previewCharacter(castCharacters[next]);
+  homeDeck.children[next]?.focus();
+});
+document.getElementById('castStartBtn').addEventListener('click', () => {
+  if (previewedCharacter) enterChat(previewedCharacter.id);
+});
+document.getElementById('castDetailsBtn').addEventListener('click', () => {
+  if (previewedCharacter) homeOpenDetail(previewedCharacter.id);
+});
 if (detailEnterBtn) {
   detailEnterBtn.addEventListener('click', (e) => {
     e.stopPropagation();
@@ -242,6 +284,7 @@ function backToSelect() {
   chatLayout.inert = true;
   homeView.inert = false;
   homeView.classList.remove('hidden');
+  previewedCharacter = null;
   renderDeck();
   homeStage('select', true);
   closeSidebar();
