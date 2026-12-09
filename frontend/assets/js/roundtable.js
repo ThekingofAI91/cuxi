@@ -6,6 +6,13 @@
 // 结尾由主持人整理各方立场、分歧与适用条件，不判胜负。
 // ============================================================
 const RT_SAVED_SESSION_KEY = 'chuxi.roundtable.last-session';
+const RT_PORTRAITS = {
+  jung: '/assets/rooms/jung.webp',
+  adler: '/assets/rooms/adler.webp',
+  wangyangming: '/assets/rooms/wangyangming.webp',
+  fengge: '/assets/portraits/fengge.webp',
+  zhangxuefeng: '/assets/portraits/zhangxuefeng.webp',
+};
 const rtState = {
   selected: new Set(),   // 已选与会者 id
   rounds: 3,             // 全场交锋发言次数，不含每人的开场
@@ -23,6 +30,17 @@ const rtState = {
   _stageHost: null,      // 主持位元素
 };
 
+function roundtablePortraitHTML(person, className) {
+  const id = person.character_id || person.id;
+  const portrait = Object.hasOwn(RT_PORTRAITS, id) ? RT_PORTRAITS[id] : '';
+  const avatar = portrait ? '' : person.avatar || state.characters?.find(character => character.id === id)?.avatar;
+  return `<span class="rt-portrait ${className}" aria-hidden="true">
+    ${portrait
+      ? `<img class="rt-portrait-image" data-portrait="${escapeHtml(id)}" src="${portrait}" alt="" decoding="async">`
+      : escapeHtml(avatar || nameMark(person.name))}
+  </span>`;
+}
+
 function renderRoundtableChips() {
   const chars = state.characters || [];
   rtChips.innerHTML = '';
@@ -32,8 +50,8 @@ function renderRoundtableChips() {
     chip.className = 'rt-chip';
     chip.dataset.charId = ch.id;
     chip.innerHTML = `
-      <span class="rt-chip-avatar" aria-hidden="true">${escapeHtml(nameMark(ch.name))}</span>
-      <span>${escapeHtml(ch.name)}</span>`;
+      ${roundtablePortraitHTML(ch, 'rt-chip-avatar')}
+      <span class="rt-chip-name">${escapeHtml(ch.name)}</span>`;
     chip.addEventListener('click', () => toggleRtChip(ch.id));
     rtChips.appendChild(chip);
   });
@@ -260,7 +278,7 @@ function _rtCreateSpeechCard(data) {
   card.className = 'rt-speaker theme-' + (data.theme || 'original') + ' thinking';
   const count = data.quota ? `${data.speeches || 1}/${data.quota}` : '';
   card.innerHTML = `
-    <div class="rt-speaker-avatar">${escapeHtml(nameMark(data.name))}</div>
+    ${roundtablePortraitHTML(data, 'rt-speaker-avatar')}
     <div class="rt-speaker-body">
       <div class="rt-speaker-name">${escapeHtml(data.name)} <span class="ai-tag" title="本条内容由人工智能生成（AI-generated content）">AI 生成</span> <span class="rt-speaker-tag">正在发言…</span>${count ? `<span class="rt-speaker-count">${escapeHtml(count)}</span>` : ''}</div>
       <div class="rt-speaker-text"></div>
@@ -292,7 +310,7 @@ function _rtApplySnapshot(snapshot) {
     if (group !== previousGroup) _rtAppendDivider(kind, turn.round || 0, rtState.rounds);
     previousGroup = group;
     counts[id] = (counts[id] || 0) + 1;
-    const view = _rtCreateSpeechCard({ ...speaker, name: turn.name || speaker.name || id,
+    const view = _rtCreateSpeechCard({ ...speaker, character_id: id, name: turn.name || speaker.name || id,
       speeches: counts[id], quota: speaker.quota || (snapshot.ledger && snapshot.ledger[id] || {}).quota });
     view.card.dataset.turnId = turn.turn_id || `${id}:${kind}:${turn.round || 0}:${counts[id]}`;
     view.content.innerHTML = renderMarkdownLite(turn.content || '');
@@ -339,7 +357,7 @@ function _rtStageBuild(speakers, picker, topic) {
     for (let i = 0; i < quota; i++) dots += '<i></i>';
     seat.innerHTML = `
       <span class="rt-seat-hand">想发言</span>
-      <span class="rt-seat-avatar">${escapeHtml(sp.avatar || nameMark(sp.name))}</span>
+      ${roundtablePortraitHTML(sp, 'rt-seat-avatar')}
       <span class="rt-seat-waves"><i></i><i></i><i></i></span>
       <span class="rt-seat-name">${escapeHtml(sp.name)}</span>
       <span class="rt-seat-quota" title="发言额度">${dots}</span>`;
@@ -428,7 +446,9 @@ function _rtAskShow(request, error = '') {
       if (c.quota != null) details.push(`已发言 ${c.speeches || 0}/${c.quota} 次`);
       const target = c.target || {};
       card.innerHTML = `
-        <div class="rt-ask-person"><span class="rt-ask-name">${escapeHtml(c.name || c.id || '')}</span>
+        <div class="rt-ask-person">
+          ${roundtablePortraitHTML(c, 'rt-ask-avatar')}
+          <span class="rt-ask-name">${escapeHtml(c.name || c.id || '')}</span>
           <span class="rt-ask-status">${failed ? '请缨失败' : selectable ? '请缨发言' : '暂不发言'}</span></div>
         ${details.length ? `<p class="rt-ask-meta">${escapeHtml(details.join(' · '))}</p>` : ''}
         ${c.reason ? `<p class="rt-ask-reason">${escapeHtml(c.reason)}</p>` : ''}
@@ -1053,6 +1073,11 @@ function leaveRoundtable() {
   }
 }
 if (rtBackBtn) rtBackBtn.addEventListener('click', leaveRoundtable);
+document.getElementById('rtNewTopicBtn')?.addEventListener('click', () => {
+  rtTopic.value = '';
+  openRoundtable();
+  rtTopic.focus();
+});
 const rtAskLeaveBtn = document.getElementById('rtAskLeaveBtn');
 if (rtAskLeaveBtn) rtAskLeaveBtn.addEventListener('click', leaveRoundtable);
 if (rtAsk) rtAsk.addEventListener('cancel', (e) => {

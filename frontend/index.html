@@ -19,7 +19,7 @@
 <link rel="stylesheet" href="/assets/css/scenes.css?v=2026120701" />
 <link rel="stylesheet" href="/assets/css/lobby-design.css?v=2026120903" />
 <link rel="stylesheet" href="/assets/css/landing.css?v=2026120803" />
-<link rel="stylesheet" href="/assets/css/stage-design.css?v=2026120713" />
+<link rel="stylesheet" href="/assets/css/stage-design.css?v=2026120904" />
 <link rel="stylesheet" href="/assets/css/chat-design.css?v=2026120902" />
 </head>
 <body data-theme="original">
@@ -238,12 +238,17 @@
 <div class="roundtable-view" id="roundTableView" hidden>
   <div class="rt-header">
     <div class="rt-title">争鸣</div>
-    <button class="rt-back" id="rtBackBtn" type="button">返回</button>
+    <div class="rt-header-actions">
+      <button class="rt-back rt-new-topic" id="rtNewTopicBtn" type="button">新议题</button>
+      <button class="rt-back" id="rtBackBtn" type="button">返回</button>
+    </div>
   </div>
 
   <div class="rt-setup" aria-labelledby="rtSetupTitle">
-    <aside class="rt-setup-aside">
-    <h1 class="scene-title" id="rtSetupTitle">发起争鸣</h1>
+    <div class="rt-setup-aside">
+    <div class="rt-setup-cover">
+      <h1 class="scene-title" id="rtSetupTitle">发起争鸣</h1>
+    </div>
     <div class="rt-resume-entry" id="rtResumeEntry" hidden>
       <div class="rt-resume-label">
         <strong id="rtResumeLabel">上次会议</strong>
@@ -251,7 +256,7 @@
       </div>
       <button class="rt-ask-select" id="rtResumeBtn" type="button">继续会议</button>
     </div>
-    </aside>
+    </div>
     <div class="rt-setup-main">
     <div class="rt-setup-row">
       <label class="scene-label" for="rtTopic">议题</label>
