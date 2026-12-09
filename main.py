@@ -116,7 +116,8 @@ async def lifespan(app: FastAPI):
 
     # 后台预热，不阻塞服务启动与响应；用独立 daemon 线程同步执行，
     # 避开 uvicorn 事件循环 + asyncio.to_thread 在 Windows 上的死锁问题
-    threading.Thread(target=_warmup_sync, daemon=True, name="warmup").start()
+    if settings.warmup_enabled:
+        threading.Thread(target=_warmup_sync, daemon=True, name="warmup").start()
 
     # 启动时只恢复「答案快照」（_session_store 供前端刷新后恢复答案）。
     # 对话历史与摘要不再回灌内存：读写都直接走 SQLite（2026-10-26 起），

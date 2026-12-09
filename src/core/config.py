@@ -242,6 +242,7 @@ class Settings(BaseSettings):
 
     # ---- API 配置 ----
     production_mode: bool = False
+    warmup_enabled: bool = True
     api_host: str = "127.0.0.1"
     api_port: int = 8000
     # CORS 允许来源，逗号分隔；上线后务必填具体域名（如 https://example.com）
