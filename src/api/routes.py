@@ -5,6 +5,7 @@ FastAPI 路由端点
 
 import asyncio
 from copy import deepcopy
+from hmac import compare_digest
 import json
 import threading
 import time
@@ -1202,6 +1203,14 @@ async def persona_query_endpoint(http_request: Request, request: PersonaQueryReq
 
     临时切换到 persona_chat 场景配置，查询完成后恢复。
     """
+    preview_token = http_request.headers.get("X-Prompt-Preview-Token")
+    preview_enabled = preview_token is not None
+    if preview_enabled and (
+        not settings.monitor_token
+        or not compare_digest(preview_token.encode(), settings.monitor_token.encode())
+    ):
+        raise HTTPException(status_code=403, detail="提示词预览令牌无效或尚未配置")
+
     rid = uuid.uuid4().hex[:12]
     set_request_id(rid)
     logger = get_logger("persona.query")
@@ -1451,7 +1460,13 @@ async def persona_query_endpoint(http_request: Request, request: PersonaQueryReq
                     # 阶段名沿用旧节点标识，前端映射表零改动。
                     await token_queue.put({"__node_done__": name, "output": {}})
 
-                accumulated = await run_chat_agent(initial_state, on_stage=_on_stage)
+                if preview_enabled:
+                    async def _on_prompt(preview: dict) -> None:
+                        await token_queue.put({"type": "prompt_preview", **preview})
+
+                    accumulated = await run_chat_agent(initial_state, on_stage=_on_stage, on_prompt=_on_prompt)
+                else:
+                    accumulated = await run_chat_agent(initial_state, on_stage=_on_stage)
 
                 answer = accumulated.get("final_answer", "")
                 info_gap_qs = accumulated.get("info_gap_questions")
@@ -1484,7 +1499,7 @@ async def persona_query_endpoint(http_request: Request, request: PersonaQueryReq
                             _user_key, character_id, character.name,
                             request.query, answer,
                         )
-                if answer and not history_before and not request.regenerate:
+                if answer and not history_before and not request.regenerate and not preview_enabled:
                     # 只存回放需要的字段；不保留整段检索原文，也不共享可变列表。
                     _ANSWER_CACHE[cache_key] = (
                         time.time() + _ANSWER_CACHE_TTL,
@@ -1532,7 +1547,7 @@ async def persona_query_endpoint(http_request: Request, request: PersonaQueryReq
         try:
             cached = _ANSWER_CACHE.get(cache_key)
             cache_hit = bool(
-                not history_before and not request.regenerate and cached
+                not preview_enabled and not history_before and not request.regenerate and cached
                 and cached[0] > time.time() and cached[1].get("final_answer")
             )
             pipeline_task = (
@@ -1555,6 +1570,8 @@ async def persona_query_endpoint(http_request: Request, request: PersonaQueryReq
                     if isinstance(item, dict) and "__node_done__" in item:
                         node_name = item["__node_done__"]
                         yield f"data: {json.dumps({'type': 'agent_done', 'agent': node_name})}\n\n"
+                    elif isinstance(item, dict) and item.get("type") == "prompt_preview":
+                        yield f"data: {json.dumps(item, ensure_ascii=False)}\n\n"
                     elif isinstance(item, str):
                         yield f"data: {json.dumps({'type': 'token', 'content': item})}\n\n"
 
@@ -1668,7 +1685,7 @@ async def persona_query_endpoint(http_request: Request, request: PersonaQueryReq
         event_stream(),
         media_type="text/event-stream",
         headers={
-            "Cache-Control": "no-cache",
+            "Cache-Control": "no-store" if preview_enabled else "no-cache",
             "Connection": "keep-alive",
             "X-Accel-Buffering": "no",
         },

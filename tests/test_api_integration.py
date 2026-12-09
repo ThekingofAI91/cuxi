@@ -103,6 +103,35 @@ def test_query_streams_result(client):
     assert fake.calls == 1
 
 
+def test_prompt_preview_requires_token_and_bypasses_answer_cache(client, monkeypatch):
+    from framework import chat_agent
+
+    c, fake = client
+    body = {"query": "预览这轮上下文"}
+    headers = {"X-Prompt-Preview-Token": "preview-secret"}
+    monkeypatch.setattr(settings, "monitor_token", "")
+    assert c.post("/persona/query", json=body, headers=headers).status_code == 403
+    monkeypatch.setattr(settings, "monitor_token", "preview-secret")
+    assert c.post("/persona/query", json=body, headers={"X-Prompt-Preview-Token": "wrong"}).status_code == 403
+    assert not any(event["type"] == "prompt_preview" for event in _sse_events(c.post("/persona/query", json=body)))
+    assert routes._ANSWER_CACHE
+
+    async def emit_preview(state, on_stage=None, *, on_prompt=None):
+        await on_prompt({"phase": "agent", "sections": [{"name": "query", "messages": [
+            {"role": "user", "content": state["query"]},
+        ]}]})
+        return await fake(state, on_stage)
+
+    monkeypatch.setattr(chat_agent, "run_chat_agent", emit_preview)
+    response = c.post("/persona/query", json=body, headers=headers)
+    assert response.status_code == 200
+    assert response.headers["Cache-Control"] == "no-store"
+    preview = next(event for event in _sse_events(response) if event["type"] == "prompt_preview")
+    assert preview["sections"][0]["messages"][0]["content"] == body["query"]
+    assert fake.calls == 2
+    assert all("prompt_preview" not in item for item in routes._session_store.values())
+
+
 def test_chat_recovers_variants_after_worker_restart(client, monkeypatch):
     from framework import chat_agent
     from src.core import session_store
