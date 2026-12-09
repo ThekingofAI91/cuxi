@@ -151,7 +151,37 @@ class MemoryStore:
             self._conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_ep_user_char ON episodes(user_key, character_id)"
             )
+            self._conn.execute("""CREATE TABLE IF NOT EXISTS memory_preferences (
+                user_key TEXT PRIMARY KEY, enabled INTEGER NOT NULL, generation INTEGER NOT NULL
+            )""")
             self._conn.commit()
+
+    def preference(self, user_key: str) -> tuple[bool, int]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT enabled, generation FROM memory_preferences WHERE user_key=?", (user_key,),
+            ).fetchone()
+        return (bool(row["enabled"]), row["generation"]) if row else (False, 0)
+
+    def set_preference(self, user_key: str, enabled: bool, *, erase: bool = False) -> None:
+        with self._lock, self._conn:
+            self._conn.execute("""
+                INSERT INTO memory_preferences VALUES (?, ?, 1)
+                ON CONFLICT(user_key) DO UPDATE SET enabled=excluded.enabled, generation=generation+1
+            """, (user_key, enabled))
+            if erase:
+                self._conn.execute("DELETE FROM memories WHERE user_key=?", (user_key,))
+                self._conn.execute("DELETE FROM episodes WHERE user_key=?", (user_key,))
+
+    def visible_items(self, user_key: str) -> dict:
+        with self._lock:
+            memories = self._conn.execute(
+                "SELECT id, kind, text, updated_at FROM memories WHERE user_key=? ORDER BY updated_at DESC", (user_key,),
+            ).fetchall()
+            episodes = self._conn.execute(
+                "SELECT id, character_id, text, updated_at FROM episodes WHERE user_key=? ORDER BY updated_at DESC", (user_key,),
+            ).fetchall()
+        return {"memories": [dict(row) for row in memories], "episodes": [dict(row) for row in episodes]}
 
     def all_for_user(self, user_key: str) -> list[dict]:
         with self._lock:
@@ -325,13 +355,15 @@ def _format_dialogue(
 
 async def extract_and_store(
     user_key: str, query: str, answer: str,
-    turns: list[tuple[str, str]] | None = None,
+    turns: list[tuple[str, str]] | None = None, *, generation: int | None = None,
 ) -> None:
     """从一轮或多轮对话中提取用户侧事实并合并进记忆库（不抛异常，后台任务）"""
     if not getattr(settings, "memory_enabled", True) or not user_key:
         return
     try:
         store = get_memory_store()
+        if generation is not None and store.preference(user_key) != (True, generation):
+            return
         existing = store.all_for_user(user_key)
         existing_text = "\n".join(
             f"{i}. [{m['kind']}] {m['text']}" for i, m in enumerate(existing, 1)
@@ -344,7 +376,7 @@ async def extract_and_store(
             dialogue=dialogue[:3000],
         ))])
         items = _extract_sync_parse(getattr(resp, "content", "") or "")
-        if not items:
+        if not items or (generation is not None and store.preference(user_key) != (True, generation)):
             return
 
         # 合并：与已有同 kind 条目近似（余弦 ≥ 0.85）→ 更新该条；否则新增
@@ -451,13 +483,15 @@ def _parse_episodes(content: str) -> list[str]:
 
 async def extract_and_store_episode(
     user_key: str, character_id: str, character_name: str, query: str, answer: str,
-    turns: list[tuple[str, str]] | None = None,
+    turns: list[tuple[str, str]] | None = None, *, generation: int | None = None,
 ) -> None:
     """从一轮或多轮对话中提取「两人之间发生的事」并合并进往来记忆（不抛异常，后台任务）"""
     if not getattr(settings, "memory_enabled", True) or not user_key or not character_id:
         return
     try:
         store = get_memory_store()
+        if generation is not None and store.preference(user_key) != (True, generation):
+            return
         existing = store.all_episodes(user_key, character_id)
         existing_text = "\n".join(
             f"{i}. {m['text']}" for i, m in enumerate(existing, 1)
@@ -471,7 +505,7 @@ async def extract_and_store_episode(
             dialogue=dialogue[:3000],
         ))])
         items = _parse_episodes(getattr(resp, "content", "") or "")
-        if not items:
+        if not items or (generation is not None and store.preference(user_key) != (True, generation)):
             return
         merge_episodes(existing, items, store, user_key, character_id)
     except Exception as e:

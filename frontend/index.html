@@ -167,6 +167,7 @@
     <div class="sidebar-footer">
       <button class="notice-link side" id="sideNoticeBtn" type="button">使用须知</button>
       <button class="notice-link side" id="authBtn" type="button">登录 / 注册</button>
+      <button class="notice-link side" id="memoryBtn" type="button" hidden>长期记忆</button>
       <button class="notice-link side" id="setupBtn" type="button">模型设置</button>
     </div>
   </aside>
@@ -637,6 +638,14 @@
 <dialog class="data-dialog" id="evidenceDialog" aria-labelledby="evidenceTitle">
   <h2 id="evidenceTitle">引用证据</h2>
   <p id="evidenceText"></p>
+  <form method="dialog"><button type="submit">关闭</button></form>
+</dialog>
+<dialog class="data-dialog" id="memoryDialog" aria-labelledby="memoryTitle">
+  <h2 id="memoryTitle">长期记忆</h2>
+  <p id="memoryStatus" aria-live="polite"></p>
+  <ul id="memoryItems"></ul>
+  <button id="memoryToggle" type="button">开启</button>
+  <button id="memoryErase" type="button">清空并关闭</button>
   <form method="dialog"><button type="submit">关闭</button></form>
 </dialog>
 <script src="/assets/js/core.js?v=2026120901"></script>

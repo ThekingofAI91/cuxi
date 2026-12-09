@@ -23,11 +23,13 @@ from __future__ import annotations
 
 import asyncio
 import time
+from contextvars import ContextVar
 from typing import Awaitable, Callable, Optional
 
 # 停顿多久算「这次聊完了」。5 分钟：用户去倒杯水、想一下再回来，都不会触发；
 # 真正结束对话的人，一般不会在 5 分钟内回来。
 DEBOUNCE_SECONDS = 300.0
+_generation = ContextVar("memory_generation", default=None)
 
 # 提取函数签名：(user_key, character_id, character_name, turns) -> None
 # turns 是 [(query, answer), ...]，按时间顺序
@@ -37,13 +39,13 @@ ExtractFn = Callable[[str, str, str, list[tuple[str, str]]], Awaitable[None]]
 class _Pending:
     """一个 (用户, 人物) 维度上等待提取的对话"""
 
-    __slots__ = ("turns", "character_name", "task", "timer")
+    __slots__ = ("turns", "character_name", "timer", "generation")
 
     def __init__(self, character_name: str):
         self.turns: list[tuple[str, str]] = []
         self.character_name = character_name
-        self.task: Optional[asyncio.Task] = None
         self.timer: Optional[asyncio.Task] = None
+        self.generation: int | None = None
 
 
 class MemoryDebouncer:
@@ -56,7 +58,17 @@ class MemoryDebouncer:
         self._extract_fn = extract_fn
         self._delay = delay
         self._pending: dict[tuple[str, str], _Pending] = {}
-        self._tasks: set[asyncio.Task] = set()
+        self._tasks: dict[asyncio.Task, str] = {}
+
+    def cancel_user(self, user_key: str) -> None:
+        for key in list(self._pending):
+            if key[0] == user_key:
+                pending = self._pending.pop(key)
+                if pending.timer:
+                    pending.timer.cancel()
+        for task, owner in list(self._tasks.items()):
+            if owner == user_key:
+                task.cancel()
 
     def schedule(
         self,
@@ -65,14 +77,20 @@ class MemoryDebouncer:
         character_name: str,
         query: str,
         answer: str,
+        *, generation: int | None = None,
     ) -> None:
         """一轮回答落库后调用：攒轮次、重置倒计时。"""
         if not user_key or not character_id:
             return
         key = (user_key, character_id)
         p = self._pending.get(key)
+        if p is not None and p.generation != generation:
+            if p.timer:
+                p.timer.cancel()
+            p = None
         if p is None:
             p = _Pending(character_name)
+            p.generation = generation
             self._pending[key] = p
         p.character_name = character_name or p.character_name
         p.turns.append((query, answer))
@@ -107,9 +125,13 @@ class MemoryDebouncer:
         turns = list(p.turns)
         user_key, character_id = key
         name = p.character_name
-        t = asyncio.create_task(self._safe_extract(user_key, character_id, name, turns))
-        self._tasks.add(t)
-        t.add_done_callback(self._tasks.discard)
+        token = _generation.set(p.generation)
+        try:
+            t = asyncio.create_task(self._safe_extract(user_key, character_id, name, turns))
+        finally:
+            _generation.reset(token)
+        self._tasks[t] = user_key
+        t.add_done_callback(self._tasks.pop)
 
     async def _safe_extract(
         self, user_key: str, character_id: str, character_name: str,
@@ -147,7 +169,8 @@ async def _extract_batch(
     """
     from src.core.memory import extract_and_store, extract_and_store_episode
 
-    await extract_and_store(user_key, "", "", turns=turns)
+    generation = _generation.get()
+    await extract_and_store(user_key, "", "", turns=turns, generation=generation)
     await extract_and_store_episode(
-        user_key, character_id, character_name, "", "", turns=turns
+        user_key, character_id, character_name, "", "", turns=turns, generation=generation
     )

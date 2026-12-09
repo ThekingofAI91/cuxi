@@ -278,7 +278,7 @@ class Settings(BaseSettings):
     # 跨会话记住登录用户的背景/偏好/关注主题（匿名用户不建记忆，无跨会话身份）。
     # 提取：每轮回答返回后异步 1 次 LLM 调用（≤400 token）；注入：profile 常驻
     # + 主题记忆按查询向量 top-3 命中。账号注销时全量删除（隐私承诺）。
-    memory_enabled: bool = True
+    memory_enabled: bool = False
     memory_db_path: str = "./data/memory.db"
 
     # ---- 成本 / 监控 ----

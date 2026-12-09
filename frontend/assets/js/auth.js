@@ -45,6 +45,8 @@ function closeAuthModal() {
 
 // 侧栏入口按钮文案：未登录显示"登录 / 注册"，已登录显示"昵称 · 退出"
 function renderAuthEntry(user) {
+  const memoryButton = document.getElementById('memoryBtn');
+  if (memoryButton) memoryButton.hidden = !user;
   if (!authBtn) return;
   const delBtn = document.getElementById('authDeleteBtn');
   if (delBtn) delBtn.hidden = !user;   // 注销账号入口仅登录后可见（需凭会话操作）
@@ -58,6 +60,48 @@ function renderAuthEntry(user) {
     authBtn.dataset.loggedIn = '';
   }
 }
+
+const memoryDialog = document.getElementById('memoryDialog');
+const memoryToggle = document.getElementById('memoryToggle');
+const memoryStatus = document.getElementById('memoryStatus');
+let memoryEnabled = false;
+
+async function refreshMemory() {
+  const response = await scopedFetch('/auth/memory');
+  if (!response.ok) throw new Error('无法读取长期记忆');
+  const data = await response.json();
+  memoryEnabled = data.enabled;
+  memoryStatus.textContent = !data.available ? '服务尚未开放长期记忆' :
+    data.enabled ? '已开启' : '已关闭';
+  memoryToggle.disabled = !data.available;
+  memoryToggle.textContent = data.enabled ? '关闭' : '开启';
+  const list = document.getElementById('memoryItems');
+  list.replaceChildren(...[...data.memories, ...data.episodes].map(entry => {
+    const row = document.createElement('li');
+    row.textContent = entry.text;
+    return row;
+  }));
+}
+
+async function changeMemory(method, body) {
+  try {
+    const response = await scopedFetch('/auth/memory', {
+      method, headers: { 'Content-Type': 'application/json' }, body,
+    });
+    if (!response.ok) throw new Error('无法更新长期记忆');
+    await refreshMemory();
+  } catch (error) { memoryStatus.textContent = error.message; }
+}
+
+document.getElementById('memoryBtn')?.addEventListener('click', async () => {
+  memoryDialog.showModal();
+  try { await refreshMemory(); }
+  catch (error) { memoryStatus.textContent = error.message; }
+});
+memoryToggle?.addEventListener('click', () => changeMemory('PUT', JSON.stringify({ enabled: !memoryEnabled })));
+document.getElementById('memoryErase')?.addEventListener('click', () => {
+  if (window.confirm('删除全部长期记忆并关闭此功能？')) changeMemory('DELETE');
+});
 
 async function refreshAuthState() {
   try {

@@ -433,17 +433,55 @@ async def auth_delete_account(http_request: Request):
     user = get_current_user(http_request)
     if not user:
         raise HTTPException(status_code=401, detail="请先登录")
+    _set_memory_preference(f"u:{user['id']}", False, erase=True)
     accounts.delete_account(user["id"])
-    # 隐私承诺同步兑现：注销即删该用户的全部长期记忆条目
-    try:
-        from src.core.memory import get_memory_store
-        n = get_memory_store().delete_user(f"u:{user['id']}")
-        if n:
-            print(f"[Auth] 已删除用户长期记忆 {n} 条: {user['account']}")
-    except Exception as _me:
-        print(f"[Auth] 用户记忆删除失败（忽略）: {_me}")
     print(f"[Auth] 账号已注销: {user['account']} ip={_client_ip(http_request)}")
     return {"deleted": True}
+
+
+def _memory_user(request: Request) -> str:
+    user = get_current_user(request)
+    if not user:
+        raise HTTPException(401, "请先登录")
+    check_data_owner(request, user["id"])
+    return f"u:{user['id']}"
+
+
+def _set_memory_preference(user_key: str, enabled: bool, *, erase: bool = False) -> None:
+    from src.core.memory import get_memory_store
+    from src.core.memory_debounce import get_debouncer
+
+    get_memory_store().set_preference(user_key, enabled, erase=erase)
+    get_debouncer().cancel_user(user_key)
+
+
+@router.get("/auth/memory")
+async def memory_details(request: Request):
+    from src.core.memory import get_memory_store
+
+    user_key = _memory_user(request)
+    store = get_memory_store()
+    enabled, _ = store.preference(user_key)
+    return {"available": settings.memory_enabled, "enabled": enabled, **store.visible_items(user_key)}
+
+
+class MemoryPreferenceIn(BaseModel):
+    enabled: bool
+
+
+@router.put("/auth/memory")
+async def update_memory_preference(request: Request, payload: MemoryPreferenceIn):
+    user_key = _memory_user(request)
+    if payload.enabled and not settings.memory_enabled:
+        raise HTTPException(409, "当前服务尚未开放长期记忆")
+    _set_memory_preference(user_key, payload.enabled)
+    return {"enabled": payload.enabled}
+
+
+@router.delete("/auth/memory")
+async def erase_memory(request: Request):
+    _set_memory_preference(_memory_user(request), False, erase=True)
+    return {"deleted": True, "enabled": False}
 
 
 # 会话归属记录持久化文件（session_id -> character_id）：
@@ -1316,8 +1354,16 @@ async def persona_query_endpoint(http_request: Request, request: PersonaQueryReq
         # 缓存键必须带用户维度：答案里会注入该用户的长期记忆块（见下方 _memory_block），
         # 若只按（角色, 问题）索引，用户 A 的答案会被用户 B 原样命中。
         # 匿名用户不建记忆（下方注释），统一归入 anon 段，可安全共享。
-        _user_seg = f"u:{_user['id']}" if _user else "anon"
+        _user_key = f"u:{_user['id']}" if _user else None
+        memory_state = (False, 0)
+        if _user_key and settings.memory_enabled:
+            from src.core.memory import get_memory_store
+            memory_state = get_memory_store().preference(_user_key)
+        memory_on, memory_generation = memory_state
+        _user_seg = _user_key or "anon"
         cache_key = f"{_user_seg}::{character_id}::{request.query.strip()}"
+        if settings.memory_enabled:
+            cache_key += f"::memory:{int(memory_on)}:{memory_generation}"
         was_cache_hit = False
 
         _first_token_at: list[float] = []
@@ -1409,10 +1455,9 @@ async def persona_query_endpoint(http_request: Request, request: PersonaQueryReq
                     logger.info("ent_char_no_card char=%s（缺示例对话/世界书）", character_id)
 
                 # 用户长期记忆：登录用户跨会话记住背景/偏好/关注主题（匿名不建）
-                _user_key = f"u:{_user['id']}" if _user else None
                 _memory_block = ""
                 _episode_block = ""
-                if _user_key and settings.memory_enabled:
+                if memory_on:
                     try:
                         from src.core.memory import retrieve_memory_block
                         _memory_block = await retrieve_memory_block(_user_key, request.query)
@@ -1503,11 +1548,11 @@ async def persona_query_endpoint(http_request: Request, request: PersonaQueryReq
                     # 用户停下 5 分钟才把这批对话一次性交给提取。聊 10 轮 = 2 次调用
                     # 而不是 20 次。同一会话内人物靠对话历史就能看到前面的轮次，
                     # 停顿前没提取不影响体验（详见 src/core/memory_debounce.py）。
-                    if _user_key and settings.memory_enabled:
+                    if memory_on and get_memory_store().preference(_user_key) == memory_state:
                         from src.core.memory_debounce import get_debouncer
                         get_debouncer().schedule(
                             _user_key, character_id, character.name,
-                            request.query, answer,
+                            request.query, answer, generation=memory_generation,
                         )
                 if answer and not history_before and not request.regenerate and not preview_enabled:
                     # 只存回放需要的字段；不保留整段检索原文，也不共享可变列表。

@@ -37,3 +37,28 @@ def test_stream_filter_holds_only_possible_prefixes():
     normal = StreamContentFilter()
     assert normal.feed("想洗") == "想"
     assert normal.feed("衣服。") == "洗衣服。"
+
+
+@pytest.mark.asyncio
+async def test_memory_revoked_during_generation_cannot_reappear(tmp_path, monkeypatch):
+    from src.core import memory
+
+    monkeypatch.setattr(settings, "memory_enabled", True)
+    store = memory.MemoryStore(str(tmp_path / "memory.db"))
+    user = "u:example"
+    store.set_preference(user, True)
+    _, generation = store.preference(user)
+    monkeypatch.setattr(memory, "get_memory_store", lambda: store)
+    monkeypatch.setattr(memory, "_get_extract_llm", lambda: None)
+
+    async def delete_while_extracting(*args, **kwargs):
+        from types import SimpleNamespace
+        store.set_preference(user, False, erase=True)
+        store.set_preference(user, True)
+        return SimpleNamespace(content='{"memories":[{"kind":"profile","text":"旧记忆"}]}')
+
+    monkeypatch.setattr("src.core.llm.ainvoke_nonempty", delete_while_extracting)
+    monkeypatch.setattr(memory, "_extract_sync_parse", lambda _: [{"kind": "profile", "text": "旧记忆"}])
+    monkeypatch.setattr(memory, "merge_items", lambda *args: pytest.fail("已撤回的记忆不能重新写入"))
+    await memory.extract_and_store(user, "问题", "回答", generation=generation)
+    assert store.visible_items(user) == {"memories": [], "episodes": []}
