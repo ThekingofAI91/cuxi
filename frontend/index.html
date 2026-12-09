@@ -14,7 +14,7 @@
 <meta property="og:title" content="促膝">
 <meta property="og:description" content="和 AI 角色一对一聊天，邀请几位人物展开一场辩论，或者自己走进一个故事。">
 <title>促膝</title>
-<link rel="stylesheet" href="/assets/css/main.css?v=2026120219" />
+<link rel="stylesheet" href="/assets/css/main.css?v=2026120902" />
 <link rel="stylesheet" href="/assets/css/premium.css?v=2026120703" />
 <link rel="stylesheet" href="/assets/css/scenes.css?v=2026120701" />
 <link rel="stylesheet" href="/assets/css/lobby-design.css?v=2026120720" />
@@ -543,7 +543,15 @@
         <button class="create-btn primary" id="cfCreateBtn" type="button">创建并开始对话</button>
       </div>
       <input type="file" id="cfImportFile" accept=".json,.png,application/json,image/png" hidden />
-      <div class="create-status" id="cfStatus"></div>
+      <section class="create-field" id="cfImportPreview" aria-labelledby="cfImportHeading" hidden>
+        <h3 id="cfImportHeading">导入预览</h3>
+        <div id="cfImportDetails"></div>
+        <div class="create-actions">
+          <button class="create-btn ghost" id="cfImportCancel" type="button">取消</button>
+          <button class="create-btn primary" id="cfImportConfirm" type="button">确认导入</button>
+        </div>
+      </section>
+      <div class="create-status" id="cfStatus" aria-live="polite"></div>
       <div class="create-sources" id="cfSources" style="display:none;"></div>
     </div>
   </div>

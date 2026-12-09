@@ -262,7 +262,7 @@ def _parse_lorebook_block(block: str) -> list:
             raise PersonaSkillError(f"世界书 JSON 格式错误：{e.msg}") from e
         if not isinstance(raw, list):
             raise PersonaSkillError("世界书 JSON 必须是条目数组")
-        return _normalize_lorebook(raw)
+        return normalize_lorebook(raw)
     out: list = []
     for raw in block.splitlines():
         line = raw.strip()
@@ -345,7 +345,7 @@ def persona_from_fields(obj: Any) -> PersonaSections:
         key: str(get(key, "") or "").strip()
         for key in PERSONA_FIELDS if key != "lorebook"
     }
-    values["lorebook"] = _normalize_lorebook(get("lorebook", []))
+    values["lorebook"] = normalize_lorebook(get("lorebook", []))
     return PersonaSections(**values)
 
 
@@ -387,20 +387,29 @@ def render_persona_skill(character: Any, sections: PersonaSections) -> str:
     return "\n\n".join(blocks) + "\n"
 
 
-def _normalize_lorebook(raw: Any) -> list:
-    """把任意历史格式的词条收敛成 [{"keyword","content"}]。
-
-    旧格式还带 position / constant / order / secondary_keys / enabled，
-    这些字段已随世界书简化一并删除；自建角色导入的卡如果还带，这里静默丢弃。
-    """
+def normalize_lorebook(raw: Any) -> list:
+    """保留旧版单关键词，并在有别名或停用状态时保存扩展字段。"""
     out: list = []
-    for entry in raw or []:
+    for entry in raw if isinstance(raw, list) else []:
         if not isinstance(entry, dict):
             continue
-        keyword = str(entry.get("keyword") or "").strip()
-        content = str(entry.get("content") or "").strip()
-        if keyword and content:
-            out.append({"keyword": keyword, "content": content})
+        aliases = entry.get("keywords") or entry.get("keys") or entry.get("key") or []
+        if isinstance(aliases, str):
+            aliases = [aliases]
+        if not isinstance(aliases, list):
+            aliases = []
+        keywords = list(dict.fromkeys(
+            key.strip() for key in [entry.get("keyword"), *aliases] if isinstance(key, str) and key.strip()
+        ))
+        content = entry.get("content")
+        if not keywords or not isinstance(content, str) or not content.strip():
+            continue
+        normalized = {"keyword": keywords[0], "content": content.strip()}
+        if len(keywords) > 1:
+            normalized["keywords"] = keywords
+        if entry.get("enabled") is False or entry.get("disable") is True:
+            normalized["enabled"] = False
+        out.append(normalized)
     return out
 
 

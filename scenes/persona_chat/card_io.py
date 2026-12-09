@@ -32,18 +32,11 @@ from __future__ import annotations
 from typing import Any
 
 from scenes.persona_chat.models import CharacterDef
-from scenes.persona_chat.skill_loader import resolve_persona_sections
+from scenes.persona_chat.skill_loader import normalize_lorebook, resolve_persona_sections
 
 # 卡片格式标识与版本（导入时校验，向后兼容留出版本号空间）
 CARD_FORMAT = "gkrm-card"
 CARD_VERSION = 1
-
-# 世界书条目允许写入卡片的字段。
-# 世界书已简化为「关键词 → 内容」两字段，position / constant / order /
-# secondary_keys / enabled 随之一并删除——导入旧卡时这些字段会被 parse_card 丢弃，
-# 旧卡的词条仍能进库，只是失去「注入位置 / 常驻 / 排序 / 副关键词」这些能力。
-_LOREBOOK_FIELDS = ("keyword", "content")
-
 
 def export_card(character: CharacterDef, background: str = "") -> dict:
     """导出最终技能内容与角色元数据，不导出 DTO 中可能过期的人设。"""
@@ -60,11 +53,7 @@ def export_card(character: CharacterDef, background: str = "") -> dict:
         "mes_example": persona.mes_example,
         "voice_directive": persona.voice_directive,
         "post_history_instructions": persona.post_history_instructions,
-        "lorebook": [
-            {k: entry[k] for k in _LOREBOOK_FIELDS if k in entry}
-            for entry in persona.lorebook
-            if isinstance(entry, dict) and entry.get("keyword") and entry.get("content")
-        ],
+        "lorebook": normalize_lorebook(persona.lorebook),
         "zone": character.zone or "education",
         "theme": character.theme or "original",
         "tagline": character.tagline or "",
@@ -98,19 +87,7 @@ def parse_card(data: dict) -> dict:
     if not role_prompt and not background:
         raise ValueError("角色卡既没有 role_prompt 也没有 background，无法成角色")
 
-    # 世界书：逐条清洗，丢掉缺关键词或缺内容的条目
-    lorebook = []
-    for entry in (data.get("lorebook") or []):
-        if not isinstance(entry, dict):
-            continue
-        kw = (entry.get("keyword") or "").strip()
-        content = (entry.get("content") or "").strip()
-        if not kw or not content:
-            continue
-        cleaned = {k: entry[k] for k in _LOREBOOK_FIELDS if k in entry}
-        cleaned["keyword"] = kw
-        cleaned["content"] = content
-        lorebook.append(cleaned)
+    lorebook = normalize_lorebook(data.get("lorebook"))
 
     zone = (data.get("zone") or "entertainment").strip()
     if zone not in ("education", "entertainment"):
@@ -174,6 +151,8 @@ def _png_text_chunks(data: bytes) -> dict[str, str]:
     pos = 8
     while pos + 8 <= len(data):
         (length,) = struct.unpack(">I", data[pos:pos + 4])
+        if pos + 12 + length > len(data):
+            raise ValueError("PNG 文件不完整")
         ctype = data[pos + 4:pos + 8]
         chunk = data[pos + 8:pos + 8 + length]
         if ctype == b"tEXt":
@@ -181,12 +160,13 @@ def _png_text_chunks(data: bytes) -> dict[str, str]:
             out[k.decode("latin-1", "ignore")] = v.decode("latin-1", "ignore")
         elif ctype == b"zTXt":
             k, _, rest = chunk.partition(b"\x00")
-            if rest:  # 首字节为压缩方法（0=zlib），其余为压缩数据
+            if rest and rest[0] == 0 and k in (b"chara", b"ccv3"):
                 try:
-                    out[k.decode("latin-1", "ignore")] = zlib.decompress(rest[1:]).decode(
-                        "latin-1", "ignore"
-                    )
-                except Exception:
+                    decoder = zlib.decompressobj()
+                    payload = decoder.decompress(rest[1:], 8 * 1024 * 1024)
+                    if decoder.eof:
+                        out[k.decode("latin-1")] = payload.decode("latin-1")
+                except zlib.error:
                     pass
         elif ctype == b"IEND":
             break
@@ -207,22 +187,8 @@ def _st_to_native(card: dict) -> dict:
         seg.strip() for seg in mes.replace("<START>", "\n").splitlines()
     ).strip()
 
-    lorebook = []
     book = data.get("character_book") or {}
-    for e in (book.get("entries") or []):
-        if not isinstance(e, dict):
-            continue
-        keys = [str(k).strip() for k in (e.get("keys") or e.get("key") or []) if str(k).strip()]
-        content = (e.get("content") or "").strip()
-        if not keys or not content:
-            continue
-        # 社区卡的 position / insertion_order / constant / enabled / 副关键词
-        # 在本站已无对应能力，只保留主关键词与内容；副关键词并入关键词表会被
-        # 简化后的 match_lorebook 忽略，故不写进条目。
-        lorebook.append({
-            "keyword": keys[0],
-            "content": content,
-        })
+    lorebook = book.get("entries") if isinstance(book, dict) else []
 
     return {
         "name": (data.get("name") or "").strip(),

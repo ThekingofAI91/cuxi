@@ -153,56 +153,110 @@ if (createModal) {
 if (cfResearchBtn) cfResearchBtn.addEventListener('click', researchCharacter);
 if (cfCreateBtn) cfCreateBtn.addEventListener('click', submitCreate);
 
-// ---- 角色卡导入：选择 .json 卡片文件，原样交给后端导入并直接进入对话 ----
+// 预览和写入共用同一份文件，只有确认后才创建角色。
 (function bindCardImport() {
-  const btn = document.getElementById('cfImportBtn');
+  const button = document.getElementById('cfImportBtn');
   const file = document.getElementById('cfImportFile');
-  if (!btn || !file) return;
-  btn.addEventListener('click', () => file.click());
+  const preview = document.getElementById('cfImportPreview');
+  const details = document.getElementById('cfImportDetails');
+  const confirm = document.getElementById('cfImportConfirm');
+  const cancel = document.getElementById('cfImportCancel');
+  if (!button || !file || !preview) return;
+  let pending = null;
+  let revision = 0;
+
+  function reset() {
+    revision++;
+    pending = null;
+    preview.hidden = true;
+    details.replaceChildren();
+  }
+
+  function paragraph(text, parent = details) {
+    const node = document.createElement('p');
+    node.textContent = text;
+    parent.append(node);
+  }
+
+  async function request(path, body) {
+    const response = await scopedFetch(path, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.detail || '无法读取角色卡');
+    return data;
+  }
+
+  button.addEventListener('click', () => file.click());
+  cancel.addEventListener('click', () => { reset(); button.focus(); });
+  cfCloseBtn?.addEventListener('click', reset);
+  createModal?.addEventListener('click', event => { if (event.target === createModal) reset(); });
+  document.addEventListener('keydown', event => { if (event.key === 'Escape') reset(); });
   file.addEventListener('change', async () => {
-    const f = file.files && file.files[0];
+    const selected = file.files?.[0];
     file.value = '';
-    if (!f) return;
-    const isPng = /\.png$/i.test(f.name) || (f.type && f.type === 'image/png');
-    let body;
-    if (isPng) {
-      // 社区通用 PNG 角色卡：原图 base64 交给后端解析文本块
-      const buf = await f.arrayBuffer();
-      let bin = '';
-      const bytes = new Uint8Array(buf);
-      for (let i = 0; i < bytes.length; i += 0x8000) {
-        bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+    if (!selected) return;
+    reset();
+    const currentRevision = revision;
+    button.disabled = true;
+    setCreateStatus('正在读取角色卡…', '');
+    try {
+      let body;
+      if (/\.png$/i.test(selected.name) || selected.type === 'image/png') {
+        const bytes = new Uint8Array(await selected.arrayBuffer());
+        let binary = '';
+        for (let index = 0; index < bytes.length; index += 0x8000) {
+          binary += String.fromCharCode(...bytes.subarray(index, index + 0x8000));
+        }
+        body = { png_base64: btoa(binary) };
+      } else {
+        body = { card: JSON.parse(await selected.text()) };
       }
-      body = { png_base64: btoa(bin) };
-    } else {
-      let card;
-      try {
-        card = JSON.parse(await f.text());
-      } catch (e) {
-        setCreateStatus('导入失败：这不是一个有效的 JSON 文件', 'err');
-        return;
+      const data = await request('/persona/characters/import/preview', body);
+      if (revision !== currentRevision || createModal.hidden) return;
+      pending = body;
+      paragraph(data.name + ' · ' + (data.zone === 'education' ? '教育成长' : '娱乐'));
+      if (data.description !== data.name) paragraph(data.description);
+      if (data.sections.length) paragraph('将导入 ' + data.sections.join('、'));
+      if (data.lorebook.length) {
+        const book = document.createElement('details');
+        const heading = document.createElement('summary');
+        heading.textContent = '世界书 · ' + data.lorebook.length + ' 条，任一关键词命中即可触发';
+        book.append(heading);
+        for (const entry of data.lorebook) {
+          paragraph((entry.enabled === false ? '停用 · ' : '启用 · ') + (entry.keywords || [entry.keyword]).join('、'), book);
+          paragraph(entry.content, book);
+        }
+        details.append(book);
       }
-      body = { card };
+      if (data.ignored_lorebook_fields.length) paragraph('当前版本忽略字段 ' + data.ignored_lorebook_fields.join('、'));
+      if (data.skipped_lorebook_entries) paragraph('已略过 ' + data.skipped_lorebook_entries + ' 条缺少关键词或正文的词条');
+      preview.hidden = false;
+      setCreateStatus('', '');
+      confirm.focus();
+    } catch (error) {
+      if (revision === currentRevision) setCreateStatus('预览失败：' + error.message, 'err');
+    } finally {
+      button.disabled = false;
     }
-    btn.disabled = true;
+  });
+  confirm.addEventListener('click', async () => {
+    if (!pending) return;
+    confirm.disabled = cancel.disabled = button.disabled = true;
     setCreateStatus('正在导入角色卡…', '');
     try {
-      const resp = await fetch('/persona/characters/import', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      });
-      const data = await resp.json();
-      if (!resp.ok) throw new Error(data.detail || '导入失败');
-      const newId = data.character.id;
+      const data = await request('/persona/characters/import', pending);
+      reset();
       closeCreateModal();
       await loadCharacters();
-      enterChat(newId);
-      toast(`已导入「${data.character.name}」，开始对话吧`);
-    } catch (e) {
-      setCreateStatus('导入失败：' + (e.message || e), 'err');
+      enterChat(data.character.id);
+      toast('已导入「' + data.character.name + '」');
+    } catch (error) {
+      setCreateStatus('导入失败：' + error.message, 'err');
     } finally {
-      btn.disabled = false;
+      confirm.disabled = cancel.disabled = button.disabled = false;
     }
   });
 })();

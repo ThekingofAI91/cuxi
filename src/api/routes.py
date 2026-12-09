@@ -1028,6 +1028,46 @@ class CardImportRequest(BaseModel):
     png_base64: Optional[str] = None
 
 
+def _parse_import_request(request: CardImportRequest):
+    if (request.png_base64 is None) == (request.card is None):
+        raise HTTPException(status_code=400, detail="请提供一个角色卡文件")
+    try:
+        if request.png_base64 is not None:
+            import base64
+            from scenes.persona_chat.card_io import parse_png_character_card
+
+            native = parse_png_character_card(base64.b64decode(request.png_base64, validate=True))
+        else:
+            native = request.card
+        fields = parse_card(native)
+    except (ValueError, AttributeError, TypeError) as exc:
+        raise HTTPException(status_code=400, detail=f"无法读取角色卡：{exc}") from exc
+    if any(contains_sensitive(fields[key]) for key in ("name", "role_prompt", "background")):
+        raise HTTPException(status_code=400, detail="角色卡内容包含不允许的内容，已拒绝导入")
+    return fields, native
+
+
+@router.post("/persona/characters/import/preview")
+async def preview_character_card(http_request: Request, request: CardImportRequest):
+    _check_rate(_client_ip(http_request), per_minute=15, bucket="card_preview")
+    fields, native = _parse_import_request(request)
+    supported = {"keyword", "keywords", "key", "keys", "content", "enabled", "disable"}
+    raw_entries = native.get("lorebook")
+    raw_entries = raw_entries if isinstance(raw_entries, list) else []
+    ignored = sorted({key for entry in raw_entries if isinstance(entry, dict) for key in entry if key not in supported})
+    section_labels = {
+        "role_prompt": "人物设定", "personality": "性格", "scenario": "场景",
+        "first_mes": "开场白", "mes_example": "对话示例", "voice_directive": "人物口吻",
+        "post_history_instructions": "后历史指令", "background": "背景资料",
+    }
+    return {
+        "name": fields["name"], "description": fields["description"], "zone": fields["zone"],
+        "sections": [label for key, label in section_labels.items() if fields[key]],
+        "lorebook": fields["lorebook"], "ignored_lorebook_fields": ignored,
+        "skipped_lorebook_entries": len(raw_entries) - len(fields["lorebook"]),
+    }
+
+
 @router.post("/persona/characters/import")
 async def import_character_card(http_request: Request, request: CardImportRequest):
     """
@@ -1042,30 +1082,7 @@ async def import_character_card(http_request: Request, request: CardImportReques
     owner = data_owner(http_request)
     _check_rate(owner or _client_ip(http_request), per_minute=3, per_day=20, bucket="create")
 
-    if request.png_base64:
-        # 社区通用 PNG 角色卡（格式互操作：自行解析 PNG 文本块，仅处理用户主动导入的内容）
-        import base64 as _b64
-        from scenes.persona_chat.card_io import parse_png_character_card
-        try:
-            png_bytes = _b64.b64decode(request.png_base64, validate=False)
-            native_card = parse_png_character_card(png_bytes)
-        except ValueError as e:
-            raise HTTPException(status_code=400, detail=str(e))
-        except Exception as e:
-            raise HTTPException(status_code=400, detail=f"PNG 解析失败：{e}")
-        try:
-            fields = parse_card(native_card)
-        except ValueError as e:
-            raise HTTPException(status_code=400, detail=f"这张角色卡缺少必要内容：{e}")
-    elif request.card:
-        try:
-            fields = parse_card(request.card)
-        except ValueError as e:
-            raise HTTPException(status_code=400, detail=str(e))
-    else:
-        raise HTTPException(status_code=400, detail="请提供角色卡（card 或 png_base64）")
-    if contains_sensitive(fields["name"]) or contains_sensitive(fields["role_prompt"]) or contains_sensitive(fields["background"]):
-        raise HTTPException(status_code=400, detail="角色卡内容包含不允许的内容，已拒绝导入")
+    fields, _ = _parse_import_request(request)
 
     # 与"创建角色"共用同一个自建角色总量上限
     _custom_count = sum(c.is_custom for c in _visible_characters(owner))

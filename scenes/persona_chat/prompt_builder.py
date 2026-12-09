@@ -26,7 +26,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from scenes.persona_chat.skill_loader import resolve_persona_sections
+from scenes.persona_chat.skill_loader import normalize_lorebook, resolve_persona_sections
 
 _EXAMPLE_HEADER = (
     "【对话示例·严格模仿其中的语气、节奏与句式，"
@@ -56,11 +56,6 @@ def compose_lorebook_scan_text(query: str = "", history: list[tuple[str, str]] |
         parts.append(query)
     return "\n".join(parts)
 
-# 世界书已简化为「关键词 → 内容」两字段：条目不再带注入位置、常驻开关、
-# 排序权重与副关键词。这些能力内置角色从未使用，维护成本却要一直付。
-# 自建角色若从旧角色卡导入了这些字段，解析时静默丢弃（见 skill_loader._normalize_lorebook）。
-
-
 def match_lorebook(
     entries: Any,
     text: str,
@@ -75,17 +70,14 @@ def match_lorebook(
         return []
     out: list[dict] = []
     seen: set[str] = set()
-    for entry in entries:
-        if not isinstance(entry, dict):
+    for entry in normalize_lorebook(entries):
+        if entry.get("enabled") is False:
             continue
-        keyword = (entry.get("keyword") or "").strip()
-        content = (entry.get("content") or "").strip()
-        if not keyword or not content or keyword in seen:
-            continue
-        if keyword not in text:
+        keyword = entry["keyword"]
+        if keyword in seen or not any(key in text for key in entry.get("keywords", [keyword])):
             continue
         seen.add(keyword)
-        out.append({"keyword": keyword, "content": content})
+        out.append({"keyword": keyword, "content": entry["content"]})
         if limit and len(out) >= limit:
             break
     return out

@@ -66,7 +66,7 @@ def st_v2_card() -> dict:
                     {"keys": ["剑", "刀"], "content": "他的剑名为听雨。", "insertion_order": 10,
                      "position": 0, "enabled": True},
                     {"keys": ["往事"], "content": "他曾是一代宗师的弃徒。", "insertion_order": 20,
-                     "position": 1, "constant": True},
+                     "position": 1, "constant": True, "enabled": False},
                     {"keys": [], "content": "缺关键词应被丢弃"},
                 ]
             },
@@ -93,13 +93,14 @@ def test_parse_v2_card_roundtrip():
     assert "<START>" not in fields["mes_example"]
     assert fields["voice_directive"] == "说话惜字如金。"
     assert fields["post_history_instructions"] == "先回答眼前的问题。"
-    # 世界书已简化为「关键词 + 内容」：keys[0] 作关键词，副关键词与注入位置不再保留
+    from scenes.persona_chat.prompt_builder import match_lorebook
+
     lb = fields["lorebook"]
     assert len(lb) == 2  # 缺关键词的条目被清洗
-    assert lb[0] == {"keyword": "剑", "content": lb[0]["content"]}
+    assert lb[0]["keywords"] == ["剑", "刀"]
     assert "secondary_keys" not in lb[0] and "position" not in lb[0]
-    assert lb[1]["keyword"] == "往事"
-    assert set(lb[1]) == {"keyword", "content"}
+    assert lb[1]["keyword"] == "往事" and lb[1]["enabled"] is False
+    assert match_lorebook(lb, "刀与往事") == [{"keyword": "剑", "content": lb[0]["content"]}]
 
 
 def test_parse_legacy_v1_flat_card():
@@ -152,6 +153,14 @@ def client(tmp_path, monkeypatch):
 def test_import_png_card_endpoint_creates_character(client, tmp_path):
     card_b64 = base64.b64encode(json.dumps(st_v2_card()).encode("utf-8")).decode("ascii")
     png_b64 = base64.b64encode(build_png({"chara": card_b64})).decode("ascii")
+    preview = client.post("/persona/characters/import/preview", json={"png_base64": png_b64})
+    assert preview.status_code == 200
+    preview = preview.json()
+    assert preview["lorebook"][0]["keywords"] == ["剑", "刀"]
+    assert preview["lorebook"][1]["enabled"] is False
+    assert "constant" in preview["ignored_lorebook_fields"]
+    assert preview["skipped_lorebook_entries"] == 1
+    assert not list(tmp_path.glob("*.md"))
     resp = client.post("/persona/characters/import", json={"png_base64": png_b64})
     assert resp.status_code == 200
     data = resp.json()
