@@ -156,6 +156,11 @@
 
     <div class="side-section conv-section">
       <div class="side-label">历史对话</div>
+      <div class="chat-backup-actions">
+        <button class="notice-link side" id="exportChatBtn" type="button" disabled>备份当前对话</button>
+        <button class="notice-link side" id="restoreChatBtn" type="button">恢复备份</button>
+        <input id="chatBackupFile" type="file" accept=".json,application/json" hidden />
+      </div>
       <div class="conversation-list" id="conversationList"></div>
     </div>
 

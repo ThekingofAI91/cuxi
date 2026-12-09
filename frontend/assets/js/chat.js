@@ -200,6 +200,7 @@ function activeChatRequest() {
 function updateChatControls() {
   const request = activeChatRequest();
   sendBtn.disabled = !!request || !!state.currentConversation?.pendingTurn || !queryInput.value.trim();
+  document.getElementById('exportChatBtn').disabled = !chatHistory(state.currentConversation?.messages || []).length;
   const stop = document.getElementById('stopChatBtn');
   sendBtn.hidden = !!request;
   stop.hidden = !request;

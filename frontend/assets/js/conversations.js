@@ -248,6 +248,86 @@ function branchConversation(index) {
   openChatCopy(source, '分支', source.messages.slice(0, index + 1));
 }
 
+async function backupDigest(payload) {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(payload));
+  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
+function validateBackupMessage(message) {
+  if (!message || typeof message.content !== 'string') return false;
+  if (message.type === 'user') return true;
+  if (message.type !== 'assistant' || !message.extra || typeof message.extra !== 'object') return false;
+  const versions = message.extra.variants;
+  const validExtra = extra => extra && typeof extra === 'object'
+    && (extra.citations == null || typeof extra.citations === 'string')
+    && (extra.doc_map == null || (Array.isArray(extra.doc_map) && extra.doc_map.every(item =>
+      item && ['number', 'string'].includes(typeof item.n)
+      && typeof item.source === 'string' && typeof item.heading === 'string')));
+  return validExtra(message.extra) && (versions == null || (
+    Array.isArray(versions) && versions.length > 0
+    && versions.every(version => typeof version === 'string'
+      || (version && typeof version.content === 'string' && validExtra(version.extra)))
+    && (message.extra.variantIndex == null || (Number.isInteger(message.extra.variantIndex)
+      && message.extra.variantIndex >= 0 && message.extra.variantIndex < versions.length))
+  ));
+}
+
+async function exportChatBackup() {
+  const conversation = state.currentConversation;
+  if (!conversation) return;
+  const messages = [];
+  for (let index = 0; index + 1 < conversation.messages.length; index++) {
+    const user = conversation.messages[index];
+    const assistant = conversation.messages[index + 1];
+    if (user.type === 'user' && assistant.type === 'assistant') messages.push(user, assistant);
+  }
+  if (!messages.length) return;
+  try {
+    const payload = JSON.stringify({
+      title: conversation.title, characterId: getConversationCharacter(conversation),
+      messages: copyChatMessages(messages),
+    });
+    const archive = JSON.stringify({ format: 'chuxi-chat', version: 1, payload, sha256: await backupDigest(payload) });
+    const href = URL.createObjectURL(new Blob([archive], { type: 'application/json' }));
+    const link = document.createElement('a');
+    link.href = href;
+    link.download = 'chuxi-chat-' + conversation.id + '.json';
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(href), 1000);
+  } catch (error) {
+    toast('备份失败，请重试');
+  }
+}
+
+async function restoreChatBackup(file) {
+  if (!file) return;
+  try {
+    const archive = JSON.parse(await file.text());
+    if (archive?.format !== 'chuxi-chat' || archive.version !== 1 || typeof archive.payload !== 'string'
+        || archive.sha256 !== await backupDigest(archive.payload)) throw new Error('文件格式或校验值不正确');
+    const data = JSON.parse(archive.payload);
+    if (!data || typeof data.title !== 'string' || !Array.isArray(data.messages)
+        || !data.messages.length || data.messages.length % 2
+        || !data.messages.every((message, index) => validateBackupMessage(message)
+          && message.type === (index % 2 ? 'assistant' : 'user'))) throw new Error('对话记录格式不正确');
+    if (!state.characters.some(character => character.id === data.characterId)) throw new Error('备份中的角色当前不可用');
+    openChatCopy(data, '恢复', data.messages);
+    closeSidebar();
+    toast('已恢复为独立对话');
+  } catch (error) {
+    toast('恢复失败：' + error.message);
+  }
+}
+
+const chatBackupFile = document.getElementById('chatBackupFile');
+document.getElementById('exportChatBtn').addEventListener('click', exportChatBackup);
+document.getElementById('restoreChatBtn').addEventListener('click', () => chatBackupFile.click());
+chatBackupFile.addEventListener('change', () => {
+  const file = chatBackupFile.files?.[0];
+  chatBackupFile.value = '';
+  restoreChatBackup(file);
+});
+
 function renderConversations() {
   const sceneConvs = currentCharacterConvs();
   if (!sceneConvs || sceneConvs.length === 0) {
