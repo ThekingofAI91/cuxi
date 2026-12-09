@@ -1685,7 +1685,7 @@ async def _resume_roundtable_owned(session_id: str, character_id: str, decision_
                 yield evt
 
 
-async def drop_roundtable_checkpoint(session_id: str) -> None:
+async def drop_roundtable_checkpoint(session_id: str, *, strict: bool = False) -> None:
     """删除一场会议的图现场（历史记录删除时一并清掉，避免 checkpoint 越积越多）。"""
     try:
         await _sessions.stop_and_delete(_ckpt_path(), session_id)
@@ -1693,6 +1693,8 @@ async def drop_roundtable_checkpoint(session_id: str) -> None:
             if hasattr(saver, "adelete_thread"):
                 await saver.adelete_thread(session_id)
     except Exception as e:
+        if strict:
+            raise
         print(f"[Roundtable] 删除 checkpoint 失败 {session_id}: {e}")
 
 

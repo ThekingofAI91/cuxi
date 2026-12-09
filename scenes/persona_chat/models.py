@@ -25,6 +25,7 @@ class CharacterDef:
     location: Optional[dict] = None  # 经典地点：{"name", "lat", "lon", "note"}，首页地球标记用
     enable_verification: bool = True  # 是否启用引用核查（沉浸型人设如峰哥/张雪峰关闭）
     is_custom: bool = False           # 是否为用户自建角色（内置角色为 False；自建角色可删除/重建知识库）
+    owner: str = ""                    # 创建者账号 ID，旧文件与游客角色留空
     created_at: float = 0.0           # 自建角色创建时间戳（Unix 秒）；内置角色为 0.0
     zone: str = "education"           # 分区："education"（教育成长区，重专业/可溯源）| "entertainment"（娱乐区，重像人/轻检索/极短）
 

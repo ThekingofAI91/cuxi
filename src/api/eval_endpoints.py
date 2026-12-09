@@ -16,12 +16,13 @@ from __future__ import annotations
 
 from typing import Optional
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
 from framework.runtime import get_chroma_client, set_scene_config
 from scenes.persona_chat.config import persona_chat_config
 from scenes.persona_chat.prompt_builder import build_character_prompt
+from src.api.deps import character_for, data_owner, require_operations
 from src.core.config import settings
 
 router = APIRouter()
@@ -46,15 +47,17 @@ class EvalQueryRequest(BaseModel):
 
 
 @router.post("/persona/eval_query")
-async def persona_eval_endpoint(request: EvalQueryRequest):
+async def persona_eval_endpoint(http_request: Request, request: EvalQueryRequest):
     """
     评估专用端点：返回回答 + 检索到的上下文
     用于 RAG 评估时同时获取回答和检索上下文
 
     直接用 ChromaDB 向量查询检索相关文档（避免加载全部文档导致 SQLite 溢出）。
     """
+    if settings.production_mode:
+        require_operations(http_request)
     character_id = request.character_id or "jung"
-    character = persona_chat_config.characters.get(character_id)
+    character = character_for(character_id, data_owner(http_request, allow_guest=True))
     if not character:
         raise HTTPException(status_code=400, detail=f"角色 '{character_id}' 不存在")
 

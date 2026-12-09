@@ -66,6 +66,9 @@ from src.api.doc_refs import (
 )
 from src.api.deps import (
     client_ip as _client_ip,
+    character_for,
+    check_data_owner,
+    data_owner,
     check_rate as _check_rate,
     current_session_token as _current_session_token,
     get_current_user,
@@ -134,6 +137,15 @@ class UploadResponse(BaseModel):
 # ============================================================
 
 _session_store: dict[str, dict] = {}
+
+def _require_resource(kind: str, resource_id: str, owner: str, *, claim: bool = False) -> None:
+    store = _get_session_store()
+    allowed = (
+        store.claim_resource(kind, resource_id, owner) if claim
+        else store.resource_owner(kind, resource_id) == owner
+    )
+    if not allowed:
+        raise HTTPException(status_code=404, detail="记录不存在")
 
 # 答案缓存：用户::角色::问题 -> (expire_ts, 答案及前端返回字段)
 # 只缓存"新会话首问"，避免带上下文的追问被错误命中
@@ -257,13 +269,15 @@ async def admin_dashboard(request: Request, token: str = ""):
     # 会话统计（按角色拆分会话数 / 对话轮次）
     sessions = _get_session_store().stats(settings.session_ttl_days)
     # 只统计当前可用角色（教育成长区 + 娱乐区），未知会话归 unknown
-    _known = set(persona_chat_config.characters.keys()) | {"unknown"}
+    admin_owner = None if settings.monitor_token else ""
+    visible = [c for c in persona_chat_config.characters.values() if admin_owner is None or not c.owner]
+    _known = {c.id for c in visible} | {"unknown"}
     sessions["by_character"] = {
         k: v for k, v in sessions.get("by_character", {}).items() if k in _known
     }
 
     # 圆桌会议会话（议题 / 与会者 / 最近记录）
-    rt_items = _get_session_store().list_roundtables(ttl_days=settings.session_ttl_days)
+    rt_items = _get_session_store().list_roundtables(ttl_days=settings.session_ttl_days, owner=admin_owner)
     roundtables = {"total": len(rt_items), "recent": rt_items[:10]}
 
     # 用量监控（today/week/all）——按角色拆分的"请求/费用/错误"只统计当前可用角色
@@ -289,12 +303,12 @@ async def admin_dashboard(request: Request, token: str = ""):
             "is_custom": getattr(c, "is_custom", False),
         }
         for c in custom_objs.values()
-        if getattr(c, "is_custom", False)
+        if c.is_custom and (admin_owner is None or not c.owner)
     ]
 
     # 知识图谱状态（遍历所有角色 collection）
     graph_list = []
-    for c in persona_chat_config.characters.values():
+    for c in visible:
         col = c.chroma_collection
         if graph_exists(col):
             g = load_graph(col) or {}
@@ -568,11 +582,12 @@ async def health_check():
 
 
 @router.delete("/conversation/{session_id}")
-async def delete_conversation(session_id: str):
+async def delete_conversation(http_request: Request, session_id: str):
     """
     删除指定会话的全部后端数据（对话历史 + 摘要 + 会话状态）。
     前端删除对话时调用，确保后端内存中的历史同步清除。
     """
+    _require_resource("chat", session_id, data_owner(http_request))
     deleted_history = delete_conversation_history(session_id)
     deleted_session = False
     if session_id in _session_store:
@@ -613,6 +628,7 @@ async def get_pending_answer(session_id: str):
     返回 query 字段：前端用它校验答案与当前问题是否匹配，
     防止把另一个标签页的回答错贴到当前问题下。
     """
+    _require_resource("chat", session_id, data_owner(http_request))
     data = _session_store.get(session_id)
     if not data:
         return {
@@ -630,14 +646,15 @@ async def get_pending_answer(session_id: str):
 
 
 @router.get("/conversation/{session_id}/meta")
-async def conversation_meta(session_id: str):
+async def conversation_meta(http_request: Request, session_id: str):
     """
     查询会话的归属角色（后端权威记录）。
 
     后端只在会话"首次提问"时记录角色，后续切换角色不会覆盖该记录，
     因此是修复前端被污染的历史对话归属（characterId 被改写）的最可靠依据。
     """
-    data = _session_store.get(session_id)
+    _require_resource("chat", session_id, data_owner(http_request))
+    data = _get_session_store().get(session_id) or _session_store.get(session_id)
     if not data or not data.get("character"):
         return {"session_id": session_id, "known": False, "character": None}
     return {"session_id": session_id, "known": True, "character": data["character"]}
@@ -717,12 +734,13 @@ class CharacterCreateRequest(BaseModel):
 
 
 @router.get("/persona/characters")
-async def list_characters():
+async def list_characters(http_request: Request):
     """
     获取可用角色列表
     """
     characters = []
-    for char_id, char_def in persona_chat_config.characters.items():
+    owner = data_owner(http_request, allow_guest=True)
+    for char_def in _visible_characters(owner):
         characters.append(CharacterInfo(
             id=char_def.id,
             name=char_def.name,
@@ -738,6 +756,13 @@ async def list_characters():
             first_mes=resolve_persona_sections(char_def).first_mes,
         ))
     return {"characters": characters}
+
+
+def _visible_characters(owner: str) -> list:
+    return [
+        c for c in persona_chat_config.characters.values()
+        if not c.is_custom or (c.owner == owner and (owner or not settings.production_mode))
+    ]
 
 
 @router.post("/persona/characters/research")
@@ -757,6 +782,7 @@ async def research_character(http_request: Request, request: CharacterResearchRe
     """
     _check_rate(_client_ip(http_request), per_minute=3, per_day=20, bucket="research")
 
+    data_owner(http_request)
     name = (request.name or "").strip()
     if not name:
         raise HTTPException(status_code=400, detail="请提供人物名字 name")
@@ -805,7 +831,8 @@ async def create_character(http_request: Request, request: CharacterCreateReques
 
     限流独立分桶（bucket=create，建角是重操作）；总角色数有上限，防滥用撑爆磁盘/向量库。
     """
-    _check_rate(_client_ip(http_request), per_minute=3, per_day=20, bucket="create")
+    owner = data_owner(http_request)
+    _check_rate(owner or _client_ip(http_request), per_minute=3, per_day=20, bucket="create")
 
     name = (request.name or "").strip()
     if not name:
@@ -814,7 +841,7 @@ async def create_character(http_request: Request, request: CharacterCreateReques
         raise HTTPException(status_code=400, detail="人物名字、背景或人设包含不允许的内容，请调整后再试")
 
     # 自建角色总量上限：无账号体系的阶段防"脚本批量造角"撑爆磁盘与向量库
-    _custom_count = sum(1 for c in persona_chat_config.characters.values() if c.is_custom)
+    _custom_count = sum(c.is_custom for c in _visible_characters(owner))
     if _custom_count >= settings.max_custom_characters:
         raise HTTPException(
             status_code=400,
@@ -877,6 +904,7 @@ async def create_character(http_request: Request, request: CharacterCreateReques
         name=name,
         description=(request.description or request.tagline or name),
         role_prompt=role_prompt,
+        owner=owner,
         chroma_collection=collection_name,
         data_source="",  # 自建角色无文件目录，知识库来自提交的背景文本
         avatar=(request.avatar or "🎭").strip() or "🎭",
@@ -930,13 +958,13 @@ async def create_character(http_request: Request, request: CharacterCreateReques
 
 
 @router.delete("/persona/characters/{char_id}")
-async def delete_character(char_id: str):
+async def delete_character(http_request: Request, char_id: str):
     """
     删除一个自建角色：从场景配置注销、删除落盘 JSON、清空其 ChromaDB collection。
 
     内置角色（is_custom=False）不可删除。
     """
-    char = persona_chat_config.characters.get(char_id)
+    char = character_for(char_id, data_owner(http_request))
     if not char:
         raise HTTPException(status_code=404, detail=f"角色 '{char_id}' 不存在")
     if not char.is_custom:
@@ -966,7 +994,7 @@ async def delete_character(char_id: str):
 
 
 @router.get("/persona/characters/{char_id}/export")
-async def export_character_card(char_id: str):
+async def export_character_card(http_request: Request, char_id: str):
     """
     导出角色卡（原生 JSON 格式）：人设 / 世界书 / 示例对话等软设定打包下载。
 
@@ -974,7 +1002,7 @@ async def export_character_card(char_id: str):
     - 内置角色：只导出软设定（background 留空——语料文件体积大且未必可再分发），
       导出的卡在别处导入后仍可人设驱动对话。
     """
-    char = persona_chat_config.characters.get(char_id)
+    char = character_for(char_id, data_owner(http_request, allow_guest=True))
     if not char:
         raise HTTPException(status_code=404, detail=f"角色 '{char_id}' 不存在")
 
@@ -1011,7 +1039,8 @@ async def import_character_card(http_request: Request, request: CardImportReques
       不预装不分发任何第三方卡片）；
     - id 自动生成，与导入方隔离；同名不冲突。
     """
-    _check_rate(_client_ip(http_request), per_minute=3, per_day=20, bucket="create")
+    owner = data_owner(http_request)
+    _check_rate(owner or _client_ip(http_request), per_minute=3, per_day=20, bucket="create")
 
     if request.png_base64:
         # 社区通用 PNG 角色卡（格式互操作：自行解析 PNG 文本块，仅处理用户主动导入的内容）
@@ -1039,7 +1068,7 @@ async def import_character_card(http_request: Request, request: CardImportReques
         raise HTTPException(status_code=400, detail="角色卡内容包含不允许的内容，已拒绝导入")
 
     # 与"创建角色"共用同一个自建角色总量上限
-    _custom_count = sum(1 for c in persona_chat_config.characters.values() if c.is_custom)
+    _custom_count = sum(c.is_custom for c in _visible_characters(owner))
     if _custom_count >= settings.max_custom_characters:
         raise HTTPException(
             status_code=400,
@@ -1065,6 +1094,7 @@ async def import_character_card(http_request: Request, request: CardImportReques
         name=name,
         description=fields["description"],
         role_prompt=fields["role_prompt"] or fields["name"],
+        owner=owner,
         chroma_collection=collection_name,
         data_source="",
         avatar=fields["avatar"],
@@ -1135,6 +1165,13 @@ async def persona_query_endpoint(http_request: Request, request: PersonaQueryReq
     _check_rate(_rate_subject, per_minute=settings.rate_limit_per_minute, per_day=settings.rate_limit_per_day)
     session_id = request.session_id or str(uuid.uuid4())
     character_id = request.character_id or "jung"
+    owner = _user["id"] if _user else ""
+    check_data_owner(http_request, owner)
+    if settings.production_mode and not owner:
+        raise HTTPException(status_code=401, detail="请先登录", headers={"X-Login-Required": "1"})
+    character = character_for(character_id, owner)
+    if not character:
+        raise HTTPException(status_code=400, detail=f"角色 '{character_id}' 不存在")
 
     # 输入侧内容安全：命中敏感词直接礼貌拒绝，不进入流水线
     if contains_sensitive(request.query):
@@ -1150,6 +1187,7 @@ async def persona_query_endpoint(http_request: Request, request: PersonaQueryReq
             headers={"Cache-Control": "no-cache", "Connection": "keep-alive", "X-Accel-Buffering": "no"},
         )
 
+    _require_resource("chat", session_id, owner, claim=True)
     # 从前端恢复对话历史（解决服务重启后后端丢失上下文的问题）
     _restore_history_from_frontend(session_id, request.history or [])
 
@@ -1162,14 +1200,6 @@ async def persona_query_endpoint(http_request: Request, request: PersonaQueryReq
     # expect_query 校验弹掉的确实是本轮要重答的问题，防止并发时误删其他轮次。
     if request.regenerate:
         pop_last_turn(session_id, expect_query=request.query)
-
-    # 获取角色定义
-    character = persona_chat_config.characters.get(character_id)
-    if not character:
-        raise HTTPException(
-            status_code=400,
-            detail=f"角色 '{character_id}' 不存在。可用角色: {list(persona_chat_config.characters.keys())}",
-        )
 
     # 知识图谱常驻：角色首次被对话且图谱缺失时仍会自动后台构建（用户无需点按钮），
     # 但触发时机已从「请求开始」推迟到「回答返回之后」（见 event_stream 末尾），
@@ -1525,6 +1555,7 @@ async def persona_roundtable_endpoint(http_request: Request, request: "Roundtabl
     rounds = int(request.rounds or 1)
     picker = "agent" if str(request.picker or "").lower() == "agent" else "user"
     session_id = request.session_id or str(uuid.uuid4())
+    owner = data_owner(http_request)
     logger.info(
         "start ip=%s topic=%r speakers=%s rounds=%d picker=%s",
         client_ip, topic[:60], character_ids, rounds, picker,
@@ -1545,13 +1576,13 @@ async def persona_roundtable_endpoint(http_request: Request, request: "Roundtabl
     for cid in character_ids:
         if cid in seen:
             continue
-        if cid in persona_chat_config.characters:
+        if character_for(cid, owner):
             seen.add(cid)
             valid_ids.append(cid)
     if len(valid_ids) < 2:
         raise HTTPException(
             status_code=400,
-            detail=f"有效的对话者不足 2 位。可用角色: {list(persona_chat_config.characters.keys())}",
+            detail="有效的对话者不足 2 位",
         )
 
     _check_rate(
@@ -1574,6 +1605,11 @@ async def persona_roundtable_endpoint(http_request: Request, request: "Roundtabl
         )
 
     t0 = time.time()
+    if owner and request.session_id and not _get_session_store().resource_owner("roundtable", session_id):
+        if await roundtable_snapshot(session_id) is not None:
+            raise HTTPException(status_code=404, detail="记录不存在")
+    _require_resource("roundtable", session_id, owner, claim=True)
+    set_request_id(f"rt:{session_id}")
     try:
         events = await prepare_roundtable_start(
             topic, valid_ids, rounds, session_id, picker=picker, on_complete=_persist_roundtable_result,
@@ -1640,7 +1676,7 @@ async def _persist_roundtable_result(end_payload: dict, summary: dict):
 
 
 @router.post("/persona/roundtable/{session_id}/choice")
-async def roundtable_choice_endpoint(session_id: str, request: "RoundtableChoiceRequest"):
+async def roundtable_choice_endpoint(http_request: Request, session_id: str, request: "RoundtableChoiceRequest"):
     """用户点将（用户当主持人时）：把选择喂回挂起的会议，并**继续推送后续事件的 SSE 流**。
 
     返回的不是 JSON 而是 SSE——因为点将不是"写个值就走"，它要把会议接着开下去。
@@ -1651,6 +1687,7 @@ async def roundtable_choice_endpoint(session_id: str, request: "RoundtableChoice
     character_id 必须是本轮请缨候选，或显式传 __end__ 结束讨论。
     空值与无效选择返回 400，保留挂起现场，不代替用户选人。会议已经结束则返回 409。
     """
+    _require_resource("roundtable", session_id, data_owner(http_request))
     cid = (request.character_id or "").strip()
     decision_id = (request.decision_id or "").strip()
     if not cid or not decision_id:
@@ -1688,12 +1725,13 @@ async def roundtable_choice_endpoint(session_id: str, request: "RoundtableChoice
 
 
 @router.get("/persona/roundtable/{session_id}/pending")
-async def roundtable_pending_endpoint(session_id: str):
+async def roundtable_pending_endpoint(http_request: Request, session_id: str):
     """查这场会议此刻是否挂在"等点将"，是则返回全部请缨回执与可选候选人。
 
     用途：用户当主持人时挂起了会议，前端刷新/断线重连后靠它把点将弹窗找回来。
     挂起状态落在 SQLite 的 checkpoint 里，所以换进程、隔一段时间回来都还在。
     """
+    _require_resource("roundtable", session_id, data_owner(http_request))
     pending = await roundtable_pending_choice(session_id)
     if pending is None:
         return {"pending": False}
@@ -1701,8 +1739,9 @@ async def roundtable_pending_endpoint(session_id: str):
 
 
 @router.get("/persona/roundtable/{session_id}/snapshot")
-async def roundtable_snapshot_endpoint(session_id: str):
+async def roundtable_snapshot_endpoint(http_request: Request, session_id: str):
     """恢复整场会议的权威快照，包含已完成正文、配额与当前点将状态。"""
+    _require_resource("roundtable", session_id, data_owner(http_request))
     snapshot = await roundtable_snapshot(session_id)
     if snapshot is None:
         raise HTTPException(status_code=404, detail="圆桌会议记录不存在")
@@ -1710,8 +1749,10 @@ async def roundtable_snapshot_endpoint(session_id: str):
 
 
 @router.post("/persona/roundtable/{session_id}/continue")
-async def roundtable_continue_endpoint(session_id: str):
+async def roundtable_continue_endpoint(http_request: Request, session_id: str):
     """继续已保存的会议；先返回完整快照，运行中的会议不重复发起点将。"""
+    _require_resource("roundtable", session_id, data_owner(http_request))
+    set_request_id(f"rt:{session_id}")
     try:
         events = await continue_roundtable(session_id, on_complete=_persist_roundtable_result)
     except RoundtableConflictError as exc:
@@ -1729,15 +1770,16 @@ async def roundtable_continue_endpoint(session_id: str):
 # 圆桌会议会话管理（历史 / 查看 / 删除）
 # ============================================================
 @router.get("/persona/roundtable/history")
-async def roundtable_history_endpoint():
+async def roundtable_history_endpoint(http_request: Request):
     """圆桌会议历史（最近 30 天，按时间倒序；不含完整发言，查看详情走 GET /persona/roundtable/{session_id}）"""
-    items = _get_session_store().list_roundtables(ttl_days=30)
+    items = _get_session_store().list_roundtables(ttl_days=30, owner=data_owner(http_request))
     return {"items": items}
 
 
 @router.get("/persona/roundtable/{session_id}")
-async def roundtable_get_endpoint(session_id: str):
+async def roundtable_get_endpoint(http_request: Request, session_id: str):
     """按 session_id 查看一场圆桌会议（议题、与会者、完整发言记录）"""
+    _require_resource("roundtable", session_id, data_owner(http_request))
     data = _get_session_store().get_roundtable(session_id)
     if not data:
         raise HTTPException(status_code=404, detail="圆桌会议记录不存在")
@@ -1745,10 +1787,11 @@ async def roundtable_get_endpoint(session_id: str):
 
 
 @router.delete("/persona/roundtable/{session_id}")
-async def roundtable_delete_endpoint(session_id: str):
+async def roundtable_delete_endpoint(http_request: Request, session_id: str):
     """删除一场圆桌会议记录（连同它在 checkpoint 库里的图现场一起清掉）"""
+    _require_resource("roundtable", session_id, data_owner(http_request))
+    await drop_roundtable_checkpoint(session_id, strict=True)
     _get_session_store().delete_roundtable(session_id)
-    await drop_roundtable_checkpoint(session_id)
     return {"ok": True, "session_id": session_id}
 
 
@@ -1786,7 +1829,8 @@ async def persona_upload_document(
     client_ip = _client_ip(http_request)
     logger.info("start ip=%s char=%s file=%s", client_ip, character_id, file.filename)
     _check_rate(client_ip, per_minute=5, per_day=settings.upload_limit_per_day)
-    character = persona_chat_config.characters.get(character_id)
+    owner = data_owner(http_request, allow_guest=True)
+    character = character_for(character_id, owner)
     if not character:
         raise HTTPException(
             status_code=400,
@@ -2033,6 +2077,7 @@ async def persona_legend_create(http_request: Request, request: LegendCreateRequ
     )
     # 字段定义落定后把值初始化出来（含每个配角各一份）；之后模型只改值，不动定义
     reset_state(save)
+    _require_resource("legend", save.id, data_owner(http_request), claim=True)
     save_legend(save)
     get_logger("persona.legend").info(
         "create ip=%s id=%s npcs=%d", client_ip, save.id, len(save.npcs))
@@ -2059,6 +2104,7 @@ async def persona_legend_act(http_request: Request, legend_id: str,
     logger = get_logger("persona.legend")
     client_ip = _client_ip(http_request)
 
+    _require_resource("legend", legend_id, data_owner(http_request))
     save = load_legend(legend_id)
     if save is None:
         raise HTTPException(status_code=404, detail="存档不存在或已删除")
@@ -2187,10 +2233,12 @@ async def persona_legend_act(http_request: Request, legend_id: str,
 
 
 @router.get("/persona/legends")
-async def persona_legend_list():
+async def persona_legend_list(http_request: Request):
     """所有传奇存档的摘要（不含剧情全文），按最近更新倒序。"""
+    owner = data_owner(http_request)
+    store = _get_session_store()
     return {
-        "legends": list_legends(),
+        "legends": [item for item in list_legends() if store.resource_owner("legend", item["id"]) == owner],
         "max_npcs": LEGEND_MAX_NPCS,
         # 字段上限由服务端给，前端不写死——两边各写一份迟早会漂
         "max_state_fields": LEGEND_MAX_STATE_FIELDS,
@@ -2199,8 +2247,9 @@ async def persona_legend_list():
 
 
 @router.get("/persona/legend/{legend_id}")
-async def persona_legend_get(legend_id: str):
+async def persona_legend_get(http_request: Request, legend_id: str):
     """读取一局传奇的完整存档（用于续玩）。"""
+    _require_resource("legend", legend_id, data_owner(http_request))
     save = load_legend(legend_id)
     if save is None:
         raise HTTPException(status_code=404, detail="存档不存在或已删除")
@@ -2226,8 +2275,9 @@ async def persona_legend_get(legend_id: str):
 
 
 @router.delete("/persona/legend/{legend_id}")
-async def persona_legend_delete(legend_id: str):
+async def persona_legend_delete(http_request: Request, legend_id: str):
     """删档。彻底删除——传奇不建 collection，没有别处残留。"""
+    _require_resource("legend", legend_id, data_owner(http_request))
     if not delete_legend(legend_id):
         raise HTTPException(status_code=404, detail="存档不存在或已删除")
     return {"deleted": True, "id": legend_id}

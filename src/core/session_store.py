@@ -71,7 +71,49 @@ class SessionStore:
                 )
             except sqlite3.OperationalError:
                 pass
+            self._conn.executescript("""
+                CREATE TABLE IF NOT EXISTS resource_owners (
+                    kind TEXT NOT NULL,
+                    resource_id TEXT NOT NULL,
+                    owner TEXT NOT NULL,
+                    PRIMARY KEY (kind, resource_id)
+                );
+                    CREATE TABLE IF NOT EXISTS deleted_chats (session_id TEXT PRIMARY KEY);
+            """)
             self._conn.commit()
+
+    def resource_owner(self, kind: str, resource_id: str) -> str:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT owner FROM resource_owners WHERE kind=? AND resource_id=?",
+                (kind, resource_id),
+            ).fetchone()
+        return row["owner"] if row else ""
+
+    def claim_resource(self, kind: str, resource_id: str, owner: str) -> bool:
+        with self._lock, self._conn:
+            # 在同一写事务内识别已存在的无账号存档，禁止通过写请求认领。
+            self._conn.execute("BEGIN IMMEDIATE")
+            if kind == "chat" and self._conn.execute(
+                "SELECT 1 FROM deleted_chats WHERE session_id=?", (resource_id,),
+            ).fetchone():
+                return False
+            row = self._conn.execute(
+                "SELECT owner FROM resource_owners WHERE kind=? AND resource_id=?",
+                (kind, resource_id),
+            ).fetchone()
+            if row:
+                return row["owner"] == owner
+            if kind in ("chat", "roundtable"):
+                table = "sessions" if kind == "chat" else "roundtables"
+                if owner and self._conn.execute(
+                    f"SELECT 1 FROM {table} WHERE session_id=?", (resource_id,),
+                ).fetchone():
+                    return False
+            self._conn.execute(
+                "INSERT INTO resource_owners VALUES (?, ?, ?)", (kind, resource_id, owner),
+            )
+            return True
 
     def _ensure(self, session_id: str, now: float) -> None:
         """确保行存在（不覆盖已有字段）"""
@@ -256,16 +298,19 @@ class SessionStore:
             d["summary"] = {}
         return d
 
-    def list_roundtables(self, ttl_days: int = 30) -> list[dict[str, Any]]:
+    def list_roundtables(self, ttl_days: int = 30, *, owner: str | None = None) -> list[dict[str, Any]]:
         """列出 TTL 内最近的圆桌会议（按更新时间倒序），transcript 不返回（省流量）。"""
         cutoff = time.time() - ttl_days * 86400
         with self._lock:
             rows = self._conn.execute(
                 """
                 SELECT session_id, topic, speakers, rounds, created_at, updated_at
-                FROM roundtables WHERE updated_at >= ? ORDER BY updated_at DESC
+                FROM roundtables
+                LEFT JOIN resource_owners ON kind='roundtable' AND resource_id=session_id
+                WHERE updated_at >= ? AND (? IS NULL OR COALESCE(owner, '') = ?)
+                ORDER BY updated_at DESC
                 """,
-                (cutoff,),
+                (cutoff, owner, owner),
             ).fetchall()
         out: list[dict[str, Any]] = []
         for r in rows:

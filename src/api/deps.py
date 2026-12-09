@@ -68,6 +68,30 @@ def get_current_user(request: Request) -> Optional[dict]:
         return None
 
 
+def data_owner(request: Request, *, allow_guest: bool = False) -> str:
+    user = get_current_user(request)
+    owner = user["id"] if user else ""
+    check_data_owner(request, owner)
+    if settings.production_mode and not owner and not allow_guest:
+        raise HTTPException(status_code=401, detail="请先登录", headers={"X-Login-Required": "1"})
+    return owner
+
+
+def check_data_owner(request: Request, owner: str) -> None:
+    requested_owner = request.headers.get("X-Data-Owner")
+    if requested_owner is not None and requested_owner != (owner or "guest"):
+        raise HTTPException(status_code=401, detail="登录状态已变化，请重新进入")
+
+
+def character_for(character_id: str, owner: str):
+    from scenes.persona_chat.config import persona_chat_config
+
+    character = persona_chat_config.characters.get(character_id)
+    if character and (not character.is_custom or (character.owner == owner and (owner or not settings.production_mode))):
+        return character
+    return None
+
+
 def set_auth_cookie(response: Response, token: str) -> None:
     response.set_cookie(
         key=settings.auth_cookie_name,

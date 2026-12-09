@@ -19,6 +19,7 @@ from pydantic import BaseModel
 
 from src.api.deps import check_rate as _check_rate
 from src.api.deps import client_ip as _client_ip
+from src.api.deps import character_for, data_owner, require_operations
 from src.core.config import settings
 from scenes.persona_chat.config import persona_chat_config
 from framework.runtime import get_chroma_client
@@ -103,10 +104,14 @@ async def build_character_graph(http_request: Request, request: GraphBuildReques
     限流独立分桶（bucket=graph）：一次构建可能触发几百次 LLM 调用，
     是全站最重的操作，必须严限。
     """
+    if settings.production_mode:
+        require_operations(http_request)
     _check_rate(_client_ip(http_request), per_minute=2, per_day=10, bucket="graph")
     if not settings.graph_rag_enabled:
         raise HTTPException(status_code=400, detail="知识图谱 RAG 当前已关闭（graph_rag_enabled=false）")
 
+    if not character_for(request.character_id, data_owner(http_request, allow_guest=True)):
+        raise HTTPException(status_code=404, detail="角色不存在")
     collection = resolve_collection(request.character_id)
     col_name = collection.name
 
@@ -134,13 +139,14 @@ async def build_character_graph(http_request: Request, request: GraphBuildReques
 
 
 @router.get("/persona/graph/status")
-async def graph_build_status(character_id: str):
+async def graph_build_status(http_request: Request, character_id: str):
     """
     查询某角色知识图谱状态：是否已构建（exists）+ 后台任务进度（building/done/error）。
     """
-    if character_id not in persona_chat_config.characters:
+    character = character_for(character_id, data_owner(http_request, allow_guest=True))
+    if not character:
         raise HTTPException(status_code=404, detail=f"角色 '{character_id}' 不存在")
-    col_name = persona_chat_config.characters[character_id].chroma_collection
+    col_name = character.chroma_collection
 
     from src.retrieval.knowledge_graph import graph_exists, load_graph, graph_path
     exists = graph_exists(col_name)
