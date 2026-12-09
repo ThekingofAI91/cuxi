@@ -50,29 +50,6 @@ body[data-theme='original'] .chat-container::before {
 }
 body[data-theme='original'] .chat-container > * { position: relative; z-index: 1; }
 
-/* 侧栏：金边新对话 + 会话卡层级 */
-body[data-theme='original'] .new-chat-btn {
-  border: 1px solid rgba(201, 169, 97, 0.4) !important;
-  color: #E7D9B8 !important;
-  background: linear-gradient(135deg, rgba(201, 169, 97, 0.12), rgba(201, 169, 97, 0.04)) !important;
-  letter-spacing: 2px;
-  transition: border-color 0.4s var(--ease-lux), background 0.4s var(--ease-lux), transform 0.4s var(--ease-lux);
-}
-body[data-theme='original'] .new-chat-btn:hover {
-  border-color: rgba(201, 169, 97, 0.8) !important;
-  background: linear-gradient(135deg, rgba(201, 169, 97, 0.2), rgba(201, 169, 97, 0.07)) !important;
-  transform: translateY(-1px);
-}
-body[data-theme='original'] .conv-item {
-  border: 1px solid transparent !important;
-  border-left: 2px solid transparent !important;
-  transition: background 0.35s var(--ease-lux), border-color 0.35s var(--ease-lux);
-}
-body[data-theme='original'] .conv-item.active {
-  background: linear-gradient(90deg, rgba(201, 169, 97, 0.14), rgba(201, 169, 97, 0.03)) !important;
-  border-left-color: var(--gold) !important;
-}
-
 /* 空状态 hero：金环呼吸头像 */
 body[data-theme='original'] .hero-avatar {
   position: relative;
@@ -87,23 +64,6 @@ body[data-theme='original'] .hero-greet {
   letter-spacing: 0.04em;
 }
 body[data-theme='original'] .hero-mono { letter-spacing: 0.06em; }
-
-/* 建议问法 chips：墨玻璃 + 金边浮现 */
-body[data-theme='original'] .suggestion-chips button {
-  background: rgba(255, 255, 255, 0.035) !important;
-  border: 1px solid rgba(255, 255, 255, 0.10) !important;
-  backdrop-filter: blur(8px);
-  color: #C8C2B4 !important;
-  letter-spacing: 0.04em;
-  transition: border-color 0.4s var(--ease-lux), color 0.4s var(--ease-lux),
-    transform 0.4s var(--ease-lux), background 0.4s var(--ease-lux);
-}
-body[data-theme='original'] .suggestion-chips button:hover {
-  border-color: rgba(201, 169, 97, 0.65) !important;
-  color: #EFE6CF !important;
-  background: rgba(201, 169, 97, 0.08) !important;
-  transform: translateY(-2px);
-}
 
 /* 输入区：悬浮墨玻璃长条 + 聚焦金环 */
 body[data-theme='original'] .input-box,
@@ -354,20 +314,6 @@ body[data-theme='paper'] .agent-badge.kg-badge {
   border-color: rgba(169, 58, 43, 0.4) !important;
   color: var(--red-deep) !important;
   background: rgba(169, 58, 43, 0.05) !important;
-}
-
-/* 侧栏：新对话（paper 基础是墨底纸字，加朱砂 hover）与活跃会话 */
-body[data-theme='paper'] .conv-item.active {
-  background: linear-gradient(90deg, rgba(169, 58, 43, 0.08), rgba(169, 58, 43, 0.015)) !important;
-  border-left-color: var(--red) !important;
-}
-
-/* 建议纸片：hover 微浮 */
-body[data-theme='paper'] .suggestion-chip {
-  transition: transform 0.4s var(--ease-lux), background 0.25s ease, color 0.25s ease, padding 0.25s ease, border-color 0.25s ease;
-}
-body[data-theme='paper'] .suggestion-chip:hover {
-  transform: translateY(-2px);
 }
 
 /* 选中文本朱砂 */

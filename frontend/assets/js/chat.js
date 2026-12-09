@@ -12,19 +12,17 @@ const AGENT_STEP_LABELS = {
   verifier: '核对引用',
 };
 
-// 酒馆式开场白气泡：角色先开口，进对话即见。
-// 这是角色卡里写死的一句话，不走 LLM、不入库、不进入对话历史，纯粹消除"空白页"的出戏感。
-function openingBubbleHTML(text) {
-  const character = currentChar();
+// 开场白来自角色卡，只在空对话中展示。
+function chatOpeningHTML(character) {
   const name = character?.name || '对话';
-  const hasPrint = ['jung', 'wangyangming', 'adler', 'fengge', 'zhangxuefeng'].includes(character?.id);
+  const opening = character?.first_mes;
   return `
-    <section class="chat-opening msg-animate" aria-labelledby="chatOpeningName">
+    <section class="chat-opening" aria-labelledby="chatOpeningName">
       <div class="chat-opening-copy">
         <h1 id="chatOpeningName">${escapeHtml(name)}</h1>
-        <div class="chat-opening-quote md-body">${renderMarkdownLite(text)}</div>
+        ${opening ? `<div class="chat-opening-quote md-body">${renderMarkdownLite(opening)}</div>` : ''}
       </div>
-      ${hasPrint ? '<div class="chat-opening-print" aria-hidden="true"></div>' : ''}
+      <div class="chat-opening-print" aria-hidden="true"></div>
     </section>`;
 }
 
@@ -36,9 +34,7 @@ function renderMessages() {
   updateEmptyLayout();
   if (msgs.length === 0) {
     emptyState.style.display = 'flex';
-    chatScroll.innerHTML = '';
-    const opening = currentChar()?.first_mes || '';
-    if (opening) chatScroll.innerHTML = openingBubbleHTML(opening);
+    chatScroll.innerHTML = chatOpeningHTML(currentChar());
     chatScroll.appendChild(emptyState);
     return;
   }
@@ -674,13 +670,11 @@ queryInput.addEventListener('input', () => {
 
 newChatBtn.addEventListener('click', () => { newConversation(); closeSidebar(); });
 
-// 移动端侧栏
-const mobileSidebar = window.matchMedia('(max-width: 900px)');
+// 打开历史对话时将操作焦点移入侧栏，收起后回到入口。
 const sidebarMenuButton = document.getElementById('menuBtn');
 const sidebarMainArea = document.getElementById('mainArea');
 
 function openSidebar() {
-  if (!mobileSidebar.matches) return;
   sidebar.inert = false;
   sidebar.classList.add('open');
   sidebarMask.classList.add('show');
@@ -690,22 +684,22 @@ function openSidebar() {
 }
 
 function closeSidebar() {
-  const restoreFocus = mobileSidebar.matches && sidebar.contains(document.activeElement);
+  const restoreFocus = sidebar.contains(document.activeElement) && !chatLayout.inert;
   sidebarMainArea.inert = false;
   sidebar.classList.remove('open');
   sidebarMask.classList.remove('show');
   sidebarMenuButton.setAttribute('aria-expanded', 'false');
   if (restoreFocus) sidebarMenuButton.focus();
-  sidebar.inert = mobileSidebar.matches;
+  sidebar.inert = true;
 }
 
 sidebarMenuButton.setAttribute('aria-controls', sidebar.id);
 sidebarMenuButton.addEventListener('click', openSidebar);
+document.getElementById('closeChatMenuBtn').addEventListener('click', closeSidebar);
 sidebarMask.addEventListener('click', closeSidebar);
 sidebar.addEventListener('keydown', event => {
   if (event.key === 'Escape' && sidebar.classList.contains('open')) closeSidebar();
 });
-mobileSidebar.addEventListener('change', closeSidebar);
 closeSidebar();
 // 历史注记：这里曾有一行 querySelector('.brand').addEventListener——.brand 元素在某次
 // 改版中被移除后，null.addEventListener 在脚本加载时抛 TypeError，导致其后所有绑定

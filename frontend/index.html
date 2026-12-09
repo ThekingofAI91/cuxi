@@ -15,12 +15,12 @@
 <meta property="og:description" content="和 AI 角色一对一聊天，邀请几位人物展开一场辩论，或者自己走进一个故事。">
 <title>促膝</title>
 <link rel="stylesheet" href="/assets/css/main.css?v=2026120902" />
-<link rel="stylesheet" href="/assets/css/premium.css?v=2026120703" />
+<link rel="stylesheet" href="/assets/css/premium.css?v=2026120901" />
 <link rel="stylesheet" href="/assets/css/scenes.css?v=2026120701" />
 <link rel="stylesheet" href="/assets/css/lobby-design.css?v=2026120903" />
 <link rel="stylesheet" href="/assets/css/landing.css?v=2026120803" />
 <link rel="stylesheet" href="/assets/css/stage-design.css?v=2026120713" />
-<link rel="stylesheet" href="/assets/css/chat-design.css?v=2026120802" />
+<link rel="stylesheet" href="/assets/css/chat-design.css?v=2026120902" />
 </head>
 <body data-theme="original">
 
@@ -152,7 +152,8 @@
 
 <div class="app-layout" id="chatLayout" inert>
   <!-- ===== 侧边栏 ===== -->
-  <aside class="sidebar" id="sidebar">
+  <aside class="sidebar" id="sidebar" aria-label="历史对话与设置" inert>
+    <button class="chat-close-menu" id="closeChatMenuBtn" type="button">收起菜单</button>
     
 
     <button class="new-chat-btn" id="newChatBtn">
@@ -189,9 +190,10 @@
   <!-- ===== 主区域 ===== -->
   <main class="main-area" id="mainArea">
     <header class="topbar">
-      <button class="menu-btn" id="menuBtn" title="菜单">
+      <button class="menu-btn" id="menuBtn" type="button" title="打开对话菜单" aria-label="打开对话菜单">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 6h18M3 12h18M3 18h18"/></svg>
       </button>
+      <span class="chat-mode-label">促膝</span>
       <div class="topbar-persona" id="topbarPersona">
         <span class="top-avatar" id="topAvatar"></span>
         <div>
@@ -211,7 +213,8 @@
           <div class="hero-avatar" id="heroAvatar"></div>
           <div class="hero-mono" id="heroMono"></div>
           <h2 id="heroName">卡尔·荣格</h2>
-          <div class="suggestion-chips" id="suggestionChips"></div>
+          <p class="suggestion-label" id="suggestionLabel">试着问</p>
+          <div class="suggestion-chips" id="suggestionChips" role="group" aria-labelledby="suggestionLabel"></div>
         </div>
       </div>
     </div>

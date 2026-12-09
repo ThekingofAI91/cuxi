@@ -22,7 +22,7 @@ function renderSuggestions() {
     const chip = document.createElement('button');
     chip.className = 'suggestion-chip';
     chip.textContent = q;
-    chip.addEventListener('click', () => { if (!state.isLoading) sendQuery(q); });
+    chip.addEventListener('click', () => sendQuery(q));
     suggestionChips.appendChild(chip);
   });
 }
