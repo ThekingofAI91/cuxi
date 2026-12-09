@@ -95,7 +95,7 @@ def test_truncate_and_pop_round_trip(tmp_path, monkeypatch):
     assert runtime.truncate_conversation_history("s-ctl", 2) == 2
     assert runtime.get_conversation_history("s-ctl") == [("问题1", "回答1"), ("问题2", "回答2")]
 
-    assert runtime.pop_last_turn("s-ctl", expect_query="问题2") is True
+    assert runtime.pop_last_turn("s-ctl", expect_query="问题2") == ("问题2", "回答2")
     assert runtime.get_conversation_history("s-ctl") == [("问题1", "回答1")]
 
     assert runtime.truncate_conversation_history("s-不存在", 3) == -1

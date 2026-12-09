@@ -14,6 +14,8 @@ import time
 from pathlib import Path
 from typing import Any, Optional
 
+_TURN_LEASE_SECONDS = 120
+
 
 class SessionStore:
     def __init__(self, db_path: str):
@@ -78,7 +80,17 @@ class SessionStore:
                     owner TEXT NOT NULL,
                     PRIMARY KEY (kind, resource_id)
                 );
-                    CREATE TABLE IF NOT EXISTS deleted_chats (session_id TEXT PRIMARY KEY);
+                CREATE TABLE IF NOT EXISTS chat_turns (
+                    session_id TEXT NOT NULL,
+                    turn_id TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    payload TEXT NOT NULL,
+                    updated_at REAL NOT NULL,
+                    PRIMARY KEY (session_id, turn_id)
+                );
+                CREATE INDEX IF NOT EXISTS chat_turn_status
+                    ON chat_turns (session_id, status, updated_at);
+                CREATE TABLE IF NOT EXISTS deleted_chats (session_id TEXT PRIMARY KEY);
             """)
             self._conn.commit()
 
@@ -112,6 +124,102 @@ class SessionStore:
                     return False
             self._conn.execute(
                 "INSERT INTO resource_owners VALUES (?, ?, ?)", (kind, resource_id, owner),
+            )
+            return True
+
+    def begin_turn(self, session_id: str, turn_id: str, query: str, *, character: str) -> dict:
+        now = time.time()
+        with self._lock, self._conn:
+            self._conn.execute("BEGIN IMMEDIATE")
+            if self._conn.execute("SELECT 1 FROM deleted_chats WHERE session_id=?", (session_id,)).fetchone():
+                return {"status": "conflict"}
+            # 回收服务重启后已失去执行者的生成记录。
+            self._conn.execute(
+                "UPDATE chat_turns SET status='interrupted' WHERE session_id=? AND status='running' AND updated_at<?",
+                (session_id, now - _TURN_LEASE_SECONDS),
+            )
+            existing = self._conn.execute(
+                "SELECT status, payload FROM chat_turns WHERE session_id=? AND turn_id=?", (session_id, turn_id),
+            ).fetchone()
+            if existing:
+                record = json.loads(existing["payload"])
+                if record.get("query") != query or record.get("character") != character:
+                    return {"status": "conflict"}
+                return {"status": existing["status"], **record}
+            if self._conn.execute(
+                "SELECT 1 FROM chat_turns WHERE session_id=? AND status='running'", (session_id,),
+            ).fetchone():
+                return {"status": "conflict"}
+            self._conn.execute(
+                "INSERT INTO chat_turns VALUES (?, ?, 'running', ?, ?)",
+                (session_id, turn_id, json.dumps({"query": query, "character": character}, ensure_ascii=False), now),
+            )
+            return {"status": "started"}
+
+    def get_turn(self, session_id: str, turn_id: str | None) -> dict | None:
+        with self._lock:
+            if turn_id:
+                row = self._conn.execute(
+                    "SELECT * FROM chat_turns WHERE session_id=? AND turn_id=?", (session_id, turn_id),
+                ).fetchone()
+            else:
+                row = self._conn.execute(
+                    "SELECT * FROM chat_turns WHERE session_id=? AND status='completed' "
+                    "ORDER BY updated_at DESC LIMIT 1", (session_id,),
+                ).fetchone()
+        if row:
+            status = row["status"]
+            if status == "running" and row["updated_at"] < time.time() - _TURN_LEASE_SECONDS:
+                status = "interrupted"
+            return {**json.loads(row["payload"]), "status": status, "turn_id": row["turn_id"]}
+        return None
+
+    def renew_turn(self, session_id: str, turn_id: str) -> bool:
+        now = time.time()
+        with self._lock, self._conn:
+            cursor = self._conn.execute(
+                "UPDATE chat_turns SET updated_at=? WHERE session_id=? AND turn_id=? "
+                "AND status='running' AND updated_at>=?",
+                (now, session_id, turn_id, now - _TURN_LEASE_SECONDS),
+            )
+            return cursor.rowcount == 1
+
+    def end_turn(self, session_id: str, turn_id: str, status: str) -> bool:
+        with self._lock, self._conn:
+            cursor = self._conn.execute(
+                "UPDATE chat_turns SET status=?, updated_at=? "
+                "WHERE session_id=? AND turn_id=? AND status='running'",
+                (status, time.time(), session_id, turn_id),
+            )
+            return cursor.rowcount == 1
+
+    def complete_turn(
+        self, session_id: str, turn_id: str, payload: dict, history: list,
+        *, expected_version: int, clear_summary: bool = False,
+    ) -> bool:
+        """正文、出处、版本关系与生成用历史在同一事务提交。"""
+        now = time.time()
+        with self._lock, self._conn:
+            self._conn.execute("BEGIN IMMEDIATE")
+            session = self._conn.execute(
+                "SELECT version FROM sessions WHERE session_id=?", (session_id,),
+            ).fetchone()
+            if int(session["version"] if session else 0) != expected_version:
+                return False
+            cursor = self._conn.execute(
+                "UPDATE chat_turns SET status='completed', payload=?, updated_at=? "
+                "WHERE session_id=? AND turn_id=? AND status='running' AND updated_at>=?",
+                (json.dumps(payload, ensure_ascii=False), now, session_id, turn_id, now - _TURN_LEASE_SECONDS),
+            )
+            if cursor.rowcount != 1:
+                return False
+            self._ensure(session_id, now)
+            self._conn.execute(
+                "UPDATE sessions SET character=?, query=?, final_answer=?, route_history=?, history=?, "
+                "summary=CASE WHEN ? THEN '' ELSE summary END, version=version+1, updated_at=? WHERE session_id=?",
+                (payload["character"], payload["query"], payload["final_answer"],
+                 json.dumps(payload.get("route_history") or [], ensure_ascii=False),
+                 json.dumps(history, ensure_ascii=False), clear_summary, now, session_id),
             )
             return True
 
@@ -226,8 +334,15 @@ class SessionStore:
 
     def delete(self, session_id: str) -> None:
         with self._lock:
+            self._conn.execute("DELETE FROM chat_turns WHERE session_id=?", (session_id,))
             self._conn.execute("DELETE FROM sessions WHERE session_id=?", (session_id,))
             self._conn.commit()
+
+    def delete_chat(self, session_id: str) -> None:
+        with self._lock, self._conn:
+            self._conn.execute("INSERT OR IGNORE INTO deleted_chats VALUES (?)", (session_id,))
+            self._conn.execute("DELETE FROM chat_turns WHERE session_id=?", (session_id,))
+            self._conn.execute("DELETE FROM sessions WHERE session_id=?", (session_id,))
 
     def delete_expired(self, ttl_days: int) -> list[str]:
         cutoff = time.time() - ttl_days * 86400
@@ -239,6 +354,9 @@ class SessionStore:
             if ids:
                 self._conn.executemany(
                     "DELETE FROM sessions WHERE session_id=?", [(i,) for i in ids]
+                )
+                self._conn.executemany(
+                    "DELETE FROM chat_turns WHERE session_id=?", [(i,) for i in ids]
                 )
             self._conn.execute(
                 "DELETE FROM roundtables WHERE updated_at < ?", (cutoff,)

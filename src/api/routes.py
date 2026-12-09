@@ -19,9 +19,8 @@ from pydantic import BaseModel
 from framework.runtime import (
     set_scene_config,
     get_chroma_client,
-    get_conversation_history, append_conversation,
-    _summarize_old_turns, delete_conversation_history,
-    truncate_conversation_history, pop_last_turn,
+    get_conversation_history,
+    _summarize_old_turns,
 )
 from framework.roundtable import (
     MAX_ROUNDTABLE_CHARS,
@@ -137,6 +136,8 @@ class UploadResponse(BaseModel):
 # ============================================================
 
 _session_store: dict[str, dict] = {}
+_chat_tasks: dict[tuple[str, str], asyncio.Task] = {}
+
 
 def _require_resource(kind: str, resource_id: str, owner: str, *, claim: bool = False) -> None:
     store = _get_session_store()
@@ -588,7 +589,10 @@ async def delete_conversation(http_request: Request, session_id: str):
     前端删除对话时调用，确保后端内存中的历史同步清除。
     """
     _require_resource("chat", session_id, data_owner(http_request))
-    deleted_history = delete_conversation_history(session_id)
+    for (sid, _), task in list(_chat_tasks.items()):
+        if sid == session_id:
+            task.cancel()
+    deleted_history = bool(_get_session_store().get(session_id))
     deleted_session = False
     if session_id in _session_store:
         del _session_store[session_id]
@@ -596,7 +600,7 @@ async def delete_conversation(http_request: Request, session_id: str):
     # 真正清理 SQLite 持久化层：此前 DELETE 只清内存（_conversation_history_store /
     # _session_store），sessions 表里的行一直残留，服务重启后若前端再次发来该
     # session 的旧历史就会被重新灌回上下文，表现为“被删对话复活、带旧回答”。
-    _get_session_store().delete(session_id)
+    _get_session_store().delete_chat(session_id)
     # 无论后端是否真的存在该会话历史，都标记为“已删除”并持久化：
     # 服务重启后后端内存历史可能已丢失，但前端确实删除了对话，
     # 此后同一 session 再次请求时必须拒绝前端携带的旧历史，避免恢复已删除的内容。
@@ -617,7 +621,7 @@ async def delete_conversation(http_request: Request, session_id: str):
 
 
 @router.get("/conversation/pending/{session_id}")
-async def get_pending_answer(session_id: str):
+async def get_pending_answer(http_request: Request, session_id: str, turn_id: Optional[str] = None):
     """
     获取“尚未被前端接收”的回答（刷新页面后恢复用）。
 
@@ -627,22 +631,50 @@ async def get_pending_answer(session_id: str):
 
     返回 query 字段：前端用它校验答案与当前问题是否匹配，
     防止把另一个标签页的回答错贴到当前问题下。
+
+    turn_id：按轮次恢复的依据。前端每次提问生成一个，请求、恢复都带着它，
+    后端只回该轮的答案——同一句重发、多标签页、生成中切会话都不会串。
+    不传 turn_id 时退回按 query 文本匹配（兼容旧前端）。
     """
     _require_resource("chat", session_id, data_owner(http_request))
-    data = _session_store.get(session_id)
-    if not data:
+    turn = _get_session_store().get_turn(session_id, turn_id)
+    if not turn or turn["status"] != "completed":
         return {
             "pending": False,
+            "status": turn["status"] if turn else "missing",
+            "turn_id": turn_id or "",
             "query": "",
             "final_answer": "",
             "route_history": [],
         }
     return {
-        "pending": bool(data.get("final_answer")),
-        "query": data.get("query", ""),
-        "final_answer": data.get("final_answer", ""),
-        "route_history": data.get("route_history", []),
+        "pending": True,
+        "status": "completed",
+        "turn_id": turn.get("turn_id", ""),
+        "variant_of": turn.get("variant_of"),
+        "query": turn.get("query", ""),
+        "final_answer": turn.get("final_answer", ""),
+        "route_history": turn.get("route_history", []),
+        "graph_used": bool(turn.get("graph_used", False)),
+        "doc_map": turn.get("doc_map") or [],
+        "citations": turn.get("citations") or "",
+        "info_gap_questions": turn.get("info_gap_questions"),
     }
+
+
+@router.post("/conversation/{session_id}/turns/{turn_id}/stop")
+async def stop_chat_turn(http_request: Request, session_id: str, turn_id: str):
+    _require_resource("chat", session_id, data_owner(http_request))
+    store = _get_session_store()
+    if store.end_turn(session_id, turn_id, "stopped"):
+        task = _chat_tasks.get((session_id, turn_id))
+        if task:
+            task.cancel()
+        return {"status": "stopped"}
+    turn = store.get_turn(session_id, turn_id)
+    if not turn:
+        raise HTTPException(status_code=404, detail="生成记录不存在")
+    return {"status": turn["status"]}
 
 
 @router.get("/conversation/{session_id}/meta")
@@ -672,6 +704,9 @@ class PersonaQueryRequest(BaseModel):
     history: Optional[list[dict]] = None  # 前端发来的对话历史 [{role, content}]
     # 重新生成：作废本轮旧答案重答（后端弹出最后一轮，重答后写回；跳过答案缓存）
     regenerate: bool = False
+    variant_of: Optional[str] = None
+    # 按轮次恢复的依据：前端每次提问生成一个，断线/刷新后用它只捞回这一轮的答案
+    turn_id: Optional[str] = None
     # 历史编辑：把后端存储的会话历史截断到 N 轮（前端删掉被编辑轮次之后的内容重发时携带）
     truncate_to_turns: Optional[int] = None
 
@@ -1205,18 +1240,23 @@ async def persona_query_endpoint(http_request: Request, request: PersonaQueryReq
         )
 
     _require_resource("chat", session_id, owner, claim=True)
-    # 从前端恢复对话历史（解决服务重启后后端丢失上下文的问题）
-    _restore_history_from_frontend(session_id, request.history or [])
-
-    # 历史编辑：前端已删掉被编辑轮次之后的内容，后端存储同步截断，
-    # 保证两边的上下文一致（后端历史会作为 prompt 注入，必须与用户所见对齐）
-    if request.truncate_to_turns is not None:
-        truncate_conversation_history(session_id, int(request.truncate_to_turns))
-
-    # 重新生成：旧答案作废——弹出最后一轮 (query, old_answer)，重答完成后写回。
-    # expect_query 校验弹掉的确实是本轮要重答的问题，防止并发时误删其他轮次。
-    if request.regenerate:
-        pop_last_turn(session_id, expect_query=request.query)
+    if session_id in _deleted_sessions:
+        raise HTTPException(status_code=404, detail="记录不存在")
+    store = _get_session_store()
+    existing_session = store.get(session_id)
+    if existing_session and existing_session["character"] not in ("", character_id):
+        raise HTTPException(status_code=409, detail="会话角色已固定")
+    original = None
+    if request.variant_of:
+        original = store.get_turn(session_id, request.variant_of)
+        if not request.regenerate or not original or original["status"] != "completed" or original["query"] != request.query:
+            raise HTTPException(status_code=409, detail="找不到要重答的原始问答")
+    turn_id = request.turn_id or str(uuid.uuid4())
+    run = store.begin_turn(session_id, turn_id, request.query, character=character_id)
+    if run["status"] not in ("started", "completed"):
+        raise HTTPException(status_code=409, detail="该会话已有生成任务，或该轮次已经结束")
+    if run["status"] == "started":
+        _restore_history_from_frontend(session_id, request.history or [])
 
     # 知识图谱常驻：角色首次被对话且图谱缺失时仍会自动后台构建（用户无需点按钮），
     # 但触发时机已从「请求开始」推迟到「回答返回之后」（见 event_stream 末尾），
@@ -1232,9 +1272,10 @@ async def persona_query_endpoint(http_request: Request, request: PersonaQueryReq
             "scene": "persona_chat",
             "character": character_id,
         }
-        # 记录/更新会话归属（服务重启后仍可识别历史对话属于哪个角色）
+        # 老前端与后台会话统计仍需要能看到已开始生成的会话。
         _persist_session_meta()
-        _persist_session_db(session_id)
+        if not existing_session:
+            _persist_session_db(session_id)
 
     async def event_stream():
         """生成 SSE 事件流（token 级流式）"""
@@ -1245,7 +1286,24 @@ async def persona_query_endpoint(http_request: Request, request: PersonaQueryReq
         # 两个标签页），也绝不从共享的 _session_store 读最终答案，
         # 避免并发时互相覆盖导致串扰/丢回答
         result_box: dict = {"final_answer": "", "route_history": [], "info_gap_questions": None}
-        history_before = get_conversation_history(session_id)
+        session = store.get(session_id) or {}
+        expected_version = int(session.get("version") or 0)
+        history_before = [tuple(turn) for turn in json.loads(session.get("history") or "[]")]
+        original_length = len(history_before)
+        if request.regenerate and history_before and history_before[-1][0] == request.query:
+            history_before = history_before[:-1]
+        if request.truncate_to_turns is not None:
+            history_before = history_before[:max(0, request.truncate_to_turns)]
+        # 选中的候选版随可见历史进入下一轮。同一序列中只替换实际展示的回答版本。
+        supplied = request.history or []
+        displayed = []
+        for user_msg, assistant_msg in zip(supplied, supplied[1:]):
+            if ((user_msg.get("type") or user_msg.get("role")) == "user"
+                    and (assistant_msg.get("type") or assistant_msg.get("role")) == "assistant"
+                    and isinstance(assistant_msg.get("content"), str)):
+                displayed.append((user_msg.get("content"), assistant_msg["content"]))
+        if history_before and [q for q, _ in displayed[-len(history_before):]] == [q for q, _ in history_before]:
+            history_before = displayed[-len(history_before):]
         # 缓存键必须带用户维度：答案里会注入该用户的长期记忆块（见下方 _memory_block），
         # 若只按（角色, 问题）索引，用户 A 的答案会被用户 B 原样命中。
         # 匿名用户不建记忆（下方注释），统一归入 anon 段，可安全共享。
@@ -1262,12 +1320,38 @@ async def persona_query_endpoint(http_request: Request, request: PersonaQueryReq
                 stage_mark("first_token_ms", (_first_token_at[0] - t0) * 1000)
             await token_queue.put(token)
 
-        def accept_answer(payload: dict) -> None:
+        def accept_answer(payload: dict) -> bool:
             """生成与缓存回放共用写入路径；在返回正文前保存本轮问答。"""
+            record = {key: value for key, value in payload.items() if key != "retrieved_docs"}
+            record.update(
+                query=request.query, character=character_id, variant_of=request.variant_of,
+                root_turn_id=(original.get("root_turn_id") or request.variant_of) if original else turn_id,
+            )
+            if character.enable_verification:
+                record["citations"] = _citations_from_doc_map(record.get("doc_map") or [])
+            history = history_before + [(request.query, record["final_answer"])]
+            keep = max(1, settings.max_history_turns)
+            if not store.complete_turn(
+                session_id, turn_id, record, history[-keep:], expected_version=expected_version,
+                clear_summary=original_length > len(history_before) and not request.regenerate,
+            ):
+                return False
+            if history[:-keep]:
+                asyncio.create_task(_summarize_old_turns(session_id, history[:-keep]))
             result_box.update(deepcopy(payload))
-            append_conversation(session_id, request.query, result_box["final_answer"])
-            _session_store[session_id].update({**result_box, "query": request.query})
-            _persist_session_db(session_id)
+            # 每轮答案单独记一条 turn 记录（带 turn_id），断线恢复按 turn_id 取，
+            # 不再只留 session 的最新值——同一句重发、多标签页、切会话都不会串。
+            _turn_rec = {"turn_id": request.turn_id or "", "query": request.query, **deepcopy(result_box)}
+            _prev_turns = list(_session_store[session_id].get("turns") or [])
+            # 同一 turn_id 只留一条（缓存回放/重试不会重复登记）
+            _prev_turns = [t for t in _prev_turns if t.get("turn_id") != _turn_rec["turn_id"]]
+            _prev_turns.append(_turn_rec)
+            # 最多留最近 20 轮，避免长对话把进程内存撑大
+            _prev_turns = _prev_turns[-20:]
+            _session_store[session_id].update({
+                **deepcopy(result_box), "query": request.query, "turns": _prev_turns,
+            })
+            return True
 
         async def run_pipeline():
             """在后台任务中运行一对一编排（framework/chat_agent.py）"""
@@ -1373,7 +1457,7 @@ async def persona_query_endpoint(http_request: Request, request: PersonaQueryReq
                 info_gap_qs = accumulated.get("info_gap_questions")
                 if answer:
                     answer = sanitize_output(answer)
-                    accept_answer({
+                    saved = accept_answer({
                         "route_history": accumulated.get("route_history", []),
                         "final_answer": answer,
                         "analysis": accumulated.get("analysis", ""),
@@ -1388,6 +1472,8 @@ async def persona_query_endpoint(http_request: Request, request: PersonaQueryReq
                             else _build_doc_map(accumulated.get("retrieved_docs", []) or [])
                         ),
                     })
+                    if not saved:
+                        return
                     # 记忆提取改为「停顿触发」：每轮回答后只攒轮次、重置 5 分钟倒计时，
                     # 用户停下 5 分钟才把这批对话一次性交给提取。聊 10 轮 = 2 次调用
                     # 而不是 20 次。同一会话内人物靠对话历史就能看到前面的轮次，
@@ -1415,26 +1501,53 @@ async def persona_query_endpoint(http_request: Request, request: PersonaQueryReq
                         while len(_ANSWER_CACHE) > 512:
                             _ANSWER_CACHE.pop(next(iter(_ANSWER_CACHE)), None)
                     print(f"[Persona Query] 已缓存答案: {cache_key}")
+            except asyncio.CancelledError:
+                store.end_turn(session_id, turn_id, "stopped")
             except Exception as e:
+                store.end_turn(session_id, turn_id, "failed")
                 pipeline_error.append(e)
             finally:
+                store.end_turn(session_id, turn_id, "failed")
+                _chat_tasks.pop((session_id, turn_id), None)
                 await token_queue.put(None)
+        async def supervise_pipeline():
+            pipeline = asyncio.create_task(run_pipeline())
+            _chat_tasks[(session_id, turn_id)] = pipeline
+            try:
+                while not pipeline.done():
+                    await asyncio.wait({pipeline}, timeout=2)
+                    if not pipeline.done() and not store.renew_turn(session_id, turn_id):
+                        pipeline.cancel()
+                await pipeline
+            except asyncio.CancelledError:
+                # 取消入口可能在子任务首次调度前触发，仍须释放 SSE 读取端。
+                await token_queue.put(None)
+            except Exception as error:
+                pipeline.cancel()
+                pipeline_error.append(error)
+                await token_queue.put(None)
+            finally:
+                _chat_tasks.pop((session_id, turn_id), None)
 
         try:
-            yield f"data: {json.dumps({'type': 'start', 'session_id': session_id})}\n\n"
-            yield f"data: {json.dumps({'type': 'thinking', 'content': f'{character.name}正在思考...'})}\n\n"
-
-            # 缓存只跳过模型生成；会话写入、引用和最终事件仍走公共流程。
-            # 重新生成时不读缓存——重答的意义就是给一个不同的回答。
             cached = _ANSWER_CACHE.get(cache_key)
-            if (not history_before and not request.regenerate and cached
-                    and cached[0] > time.time() and cached[1].get("final_answer")):
+            cache_hit = bool(
+                not history_before and not request.regenerate and cached
+                and cached[0] > time.time() and cached[1].get("final_answer")
+            )
+            pipeline_task = (
+                asyncio.create_task(supervise_pipeline())
+                if run["status"] == "started" and not cache_hit else None
+            )
+            if run["status"] == "completed":
+                result_box.update(run)
+            elif cache_hit:
                 logger.info("cache_hit ip=%s key=%s", client_ip, cache_key)
                 was_cache_hit = True
                 accept_answer(cached[1])
-            else:
-                pipeline_task = asyncio.create_task(run_pipeline())
-
+            yield f"data: {json.dumps({'type': 'start', 'session_id': session_id, 'turn_id': turn_id})}\n\n"
+            yield f"data: {json.dumps({'type': 'thinking', 'content': f'{character.name}正在思考...'})}\n\n"
+            if pipeline_task:
                 while True:
                     item = await token_queue.get()
                     if item is None:
@@ -1451,6 +1564,12 @@ async def persona_query_endpoint(http_request: Request, request: PersonaQueryReq
                     raise pipeline_error[0]
 
             final_answer = result_box.get("final_answer", "")
+            if not final_answer and (store.get_turn(session_id, turn_id) or {}).get("status") == "stopped":
+                yield f"data: {json.dumps({'type': 'stopped', 'turn_id': turn_id})}\n\n"
+                yield f"data: {json.dumps({'type': 'end', 'session_id': session_id})}\n\n"
+                return
+            if not final_answer:
+                raise RuntimeError("本轮回答未能保存，请重试")
             route_history = result_box.get("route_history", [])
             info_gap_qs = result_box.get("info_gap_questions")
             graph_used = bool(result_box.get("graph_used", False))
@@ -1520,6 +1639,7 @@ async def persona_query_endpoint(http_request: Request, request: PersonaQueryReq
 
         except Exception as e:
             logger.exception("query_error ip=%s char=%s", client_ip, character_id)
+            store.end_turn(session_id, turn_id, "failed")
             # LLMEmptyResponseError 会把本轮已花掉的检索结果挂在自己身上带出来
             # （sink 是 chat_agent 的局部变量，不挂就随栈销毁）。这里落一条日志，
             # 让"资料可用于排查"真的成立——用户侧仍然只收到 error 事件。

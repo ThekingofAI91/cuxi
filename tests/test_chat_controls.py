@@ -15,6 +15,7 @@ from framework import runtime
 from framework.runtime import (
     truncate_conversation_history,
     pop_last_turn,
+    restore_turn,
 )
 from src.core import session_store as session_store_mod
 from src.core.config import settings
@@ -68,18 +69,30 @@ def test_truncate_to_zero_clears(history_session):
 
 def test_pop_last_turn(history_session):
     sid = history_session
-    assert pop_last_turn(sid, expect_query="问题4") is True
+    # 返回被弹出的旧轮次，重答失败时用它写回
+    assert pop_last_turn(sid, expect_query="问题4") == ("问题4", "回答4")
     turns = runtime.get_conversation_history(sid)
     assert turns[-1] == ("问题3", "回答3")
     # 校验失败时不弹（防止并发误删）
-    assert pop_last_turn(sid, expect_query="问题1") is False
+    assert pop_last_turn(sid, expect_query="问题1") is None
     assert len(turns) == 3
 
 
 def test_pop_last_turn_empty_session(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "session_db_path", str(tmp_path / "sessions.db"))
     monkeypatch.setattr(session_store_mod, "_store", None)
-    assert pop_last_turn("test-pop-empty") is False
+    assert pop_last_turn("test-pop-empty") is None
+
+
+def test_restore_turn_puts_popped_answer_back(history_session):
+    """重答失败保住原版：弹出 → 写回 → 历史与弹出前完全一致"""
+    sid = history_session
+    before = runtime.get_conversation_history(sid)
+    popped = pop_last_turn(sid, expect_query="问题4")
+    assert popped == ("问题4", "回答4")
+    assert len(runtime.get_conversation_history(sid)) == len(before) - 1
+    assert restore_turn(sid, popped) is True
+    assert runtime.get_conversation_history(sid) == before
 
 
 # ============================================================

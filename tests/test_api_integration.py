@@ -103,6 +103,129 @@ def test_query_streams_result(client):
     assert fake.calls == 1
 
 
+def test_chat_recovers_variants_after_worker_restart(client, monkeypatch):
+    from framework import chat_agent
+    from src.core import session_store
+
+    c, _ = client
+    calls = []
+
+    async def reply(state, **kwargs):
+        number = len(calls) + 1
+        calls.append(state["history"])
+        return {
+            "final_answer": f"回答 {number} [1]",
+            "doc_map": [{"n": "1", "kind": "source", "source": f"资料{number}", "heading": ""}],
+        }
+
+    monkeypatch.setattr(chat_agent, "run_chat_agent", reply)
+    base = {"query": "谈谈梦", "session_id": "version-snapshot"}
+    assert c.post("/persona/query", json={**base, "turn_id": "one"}).status_code == 200
+    second = {**base, "turn_id": "two", "regenerate": True, "variant_of": "one", "truncate_to_turns": 0}
+    assert c.post("/persona/query", json=second).status_code == 200
+    routes._session_store.clear()
+    monkeypatch.setattr(session_store, "_store", None)
+
+    for turn_id, source in [("one", "资料1"), ("two", "资料2")]:
+        data = c.get(f"/conversation/pending/version-snapshot?turn_id={turn_id}").json()
+        assert data["status"] == "completed"
+        assert data["doc_map"][0]["source"] == source
+        assert source in data["citations"]
+    assert c.get("/conversation/pending/version-snapshot?turn_id=two").json()["variant_of"] == "one"
+    assert c.post("/persona/query", json=second).status_code == 200
+    assert calls == [[], []]
+
+
+def test_stop_prevents_inflight_answer_from_replacing_the_saved_version(client, monkeypatch):
+    from httpx import ASGITransport, AsyncClient
+    from framework import chat_agent
+
+    c, _ = client
+    body = {"query": "谈谈记忆", "session_id": "stop-version", "turn_id": "original"}
+    assert c.post("/persona/query", json=body).status_code == 200
+
+    async def exercise():
+        started, cancelled = asyncio.Event(), asyncio.Event()
+
+        async def wait_for_stop(state, **kwargs):
+            started.set()
+            try:
+                await asyncio.Future()
+            finally:
+                cancelled.set()
+
+        monkeypatch.setattr(chat_agent, "run_chat_agent", wait_for_stop)
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as http:
+            generate = asyncio.create_task(http.post("/persona/query", json={
+                **body, "turn_id": "attempt", "regenerate": True, "variant_of": "original",
+            }))
+            await asyncio.wait_for(started.wait(), 3)
+            stop = await http.post("/conversation/stop-version/turns/attempt/stop")
+            assert stop.json() == {"status": "stopped"}
+            response = await asyncio.wait_for(generate, 3)
+            assert any(event["type"] == "stopped" for event in _sse_events(response))
+            assert cancelled.is_set()
+            saved = await http.get("/conversation/pending/stop-version", params={"turn_id": "original"})
+            assert saved.json()["status"] == "completed"
+            stopped = await http.get("/conversation/pending/stop-version", params={"turn_id": "attempt"})
+            assert stopped.json()["status"] == "stopped"
+    asyncio.run(exercise())
+
+
+def test_account_boundaries_cover_chat_roundtable_legend_and_cards(client, tmp_path, monkeypatch):
+    from scenes.persona_chat import custom_store, legend_store
+
+    c, _ = client
+    c.headers["X-Forwarded-For"] = "192.0.2.25"
+
+    def user(request):
+        owner = request.headers.get("test-user")
+        return {"id": owner, "account": owner} if owner else None
+
+    monkeypatch.setattr(routes, "get_current_user", user)
+    monkeypatch.setattr(deps, "get_current_user", user)
+    monkeypatch.setattr(custom_store, "CUSTOM_DIR", tmp_path / "custom")
+    monkeypatch.setattr(legend_store, "LEGEND_DIR", tmp_path / "legends")
+    monkeypatch.setattr(routes.persona_chat_config, "characters", dict(routes.persona_chat_config.characters))
+    owner = {"test-user": "alice"}
+    other = {"test-user": "bob"}
+    chat = {"query": "今天聊什么", "session_id": "alice-chat", "turn_id": "first"}
+    assert c.post("/persona/query", json=chat, headers={**other, "X-Data-Owner": "alice"}).status_code == 401
+    assert c.post("/persona/query", json=chat, headers=owner).status_code == 200
+    legend_id = c.post("/persona/legend/create", headers=owner, json={
+        "world": "一座与外界隔了三条河的偏远城镇", "protagonist_name": "行者",
+    }).json()["id"]
+    character_id = c.post("/persona/characters/import", headers=owner, json={
+        "card": {"name": "专属角色", "role_prompt": "一位普通来访者"},
+    }).json()["character"]["id"]
+    store = routes._get_session_store()
+    assert store.claim_resource("roundtable", "alice-meeting", "alice")
+    store.save_roundtable("alice-meeting", "私人议题", [], 1, [])
+
+    forbidden = [
+        "/conversation/pending/alice-chat?turn_id=first",
+        "/conversation/alice-chat/meta",
+        "/persona/roundtable/alice-meeting",
+        "/persona/roundtable/alice-meeting/snapshot",
+        "/persona/roundtable/alice-meeting/pending",
+        f"/persona/legend/{legend_id}",
+        f"/persona/characters/{character_id}/export",
+    ]
+    for headers in ({}, other):
+        assert all(c.get(path, headers=headers).status_code == 404 for path in forbidden)
+        assert c.post("/persona/query", json=chat, headers=headers).status_code == 404
+        assert c.post("/persona/roundtable/alice-meeting/continue", headers=headers).status_code == 404
+        assert c.post(f"/persona/legend/{legend_id}/act", json={}, headers=headers).status_code == 404
+        for path in ["/conversation/alice-chat", "/persona/roundtable/alice-meeting", f"/persona/legend/{legend_id}", f"/persona/characters/{character_id}"]:
+            assert c.delete(path, headers=headers).status_code == 404
+        assert c.get("/persona/roundtable/history", headers=headers).json()["items"] == []
+        assert c.get("/persona/legends", headers=headers).json()["legends"] == []
+        assert character_id not in [item["id"] for item in c.get("/persona/characters", headers=headers).json()["characters"]]
+    assert c.get("/persona/roundtable/history", headers=owner).json()["items"][0]["session_id"] == "alice-meeting"
+    assert c.get(f"/persona/legend/{legend_id}", headers=owner).status_code == 200
+    assert c.get("/conversation/pending/alice-chat?turn_id=first", headers=owner).json()["status"] == "completed"
+
+
 @pytest.mark.parametrize("candidates", [[], [{"id": "jung", "name": "荣格"}]])
 @pytest.mark.parametrize("choice", ["", "   ", "adler"])
 def test_roundtable_rejects_non_bidder_without_resuming(client, monkeypatch, candidates, choice):
@@ -503,3 +626,76 @@ def test_upload_invalid_type(client):
         files={"file": ("a.exe", b"MZ", "application/octet-stream")},
     )
     assert resp.status_code == 400
+
+
+# ============================================================
+# 一对一按轮次恢复 / 重答失败保留原版
+# ============================================================
+
+def test_pending_recovers_by_turn_id_not_by_query_text(client, monkeypatch):
+    """同一句话重答：按 turn_id 只捞回各自那一轮的答案，不会串。"""
+    from langchain_core.documents import Document
+    import framework.chat_agent as chat_agent_mod
+
+    c, _ = client
+    n = {"i": 0}
+
+    async def two_answers(state, on_stage=None):
+        n["i"] += 1
+        # 两轮都带引用元数据，恢复时必须一起带回
+        return {
+            "final_answer": f"第{n['i']}版回答 [1]。",
+            "retrieved_docs": [Document(page_content="原文", metadata={"source": "原著.pdf", "heading": "一章"})],
+            "doc_map": [{"n": "1", "kind": "source", "source": "原著", "heading": "一章"}],
+            "graph_used": True,
+            "route_history": ["chat_agent"],
+        }
+
+    monkeypatch.setattr(chat_agent_mod, "run_chat_agent", two_answers)
+    q = {"query": "同一句话", "session_id": "s-turn", "character_id": "jung"}
+
+    r1 = c.post("/persona/query", json={**q, "turn_id": "t1"})
+    # 第二轮是同一句话的重答：带 regenerate 跳过答案缓存，才会真的再生成一次
+    r2 = c.post("/persona/query", json={**q, "turn_id": "t2", "regenerate": True})
+    assert r1.status_code == 200 and r2.status_code == 200
+    assert n["i"] == 2
+
+    p1 = c.get("/conversation/pending/s-turn?turn_id=t1").json()
+    p2 = c.get("/conversation/pending/s-turn?turn_id=t2").json()
+    assert p1["pending"] and p1["turn_id"] == "t1" and p1["final_answer"].startswith("第1版")
+    assert p2["pending"] and p2["turn_id"] == "t2" and p2["final_answer"].startswith("第2版")
+    # 引用元数据随轮次一起恢复：否则刷新后角标点不开出处
+    assert p1["doc_map"] == [{"n": "1", "kind": "source", "source": "原著", "heading": "一章"}]
+    assert "1. 《原著｜一章》" in p1["citations"]
+    assert p1["graph_used"] is True
+    # 不存在的 turn_id 不能拿到别人的答案
+    assert c.get("/conversation/pending/s-turn?turn_id=nope").json()["pending"] is False
+
+
+def test_regenerate_failure_restores_original_answer(client, monkeypatch):
+    """重答失败：后端把弹出的旧轮次写回，原版答案不丢。"""
+    from framework.runtime import get_conversation_history
+    import framework.chat_agent as chat_agent_mod
+
+    c, _ = client
+    n = {"i": 0}
+
+    async def ok_then_fail(state, on_stage=None):
+        n["i"] += 1
+        if n["i"] == 1:
+            return {"final_answer": "原版回答", "retrieved_docs": [], "route_history": ["chat_agent"]}
+        raise RuntimeError("上游空响应")
+
+    monkeypatch.setattr(chat_agent_mod, "run_chat_agent", ok_then_fail)
+    q = {"query": "重答测试", "session_id": "s-regen", "character_id": "jung"}
+
+    r1 = c.post("/persona/query", json=q)
+    assert r1.status_code == 200
+    assert get_conversation_history("s-regen") == [("重答测试", "原版回答")]
+
+    r2 = c.post("/persona/query", json={**q, "regenerate": True})
+    assert r2.status_code == 200
+    events = _sse_events(r2)
+    assert any(e.get("type") == "error" for e in events)
+    # 关键：失败后历史里仍是原版，而不是被弹空
+    assert get_conversation_history("s-regen") == [("重答测试", "原版回答")]

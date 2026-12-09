@@ -244,13 +244,15 @@ def truncate_conversation_history(session_id: str, keep_turns: int) -> int:
         return -1
 
 
-def pop_last_turn(session_id: str, expect_query: str | None = None) -> bool:
+def pop_last_turn(session_id: str, expect_query: str | None = None) -> tuple[str, str] | None:
     """
-    弹出最后一轮对话（「重新生成」时调用）。
+    弹出最后一轮对话（「重新生成」时调用），返回被弹出的 (query, old_answer)。
 
     旧答案作废：从历史里摘掉最后一轮 (query, old_answer)，重答完成后
     append_conversation 会把新一轮写回。expect_query 用于校验弹掉的
     确实是当前要重答的那轮（防止并发时误删别人的最后一轮）。
+
+    返回被弹出的旧轮次，供重答失败时 restore_turn 写回；没有可弹的返回 None。
     """
     store = _get_session_store()
     try:
@@ -258,17 +260,29 @@ def pop_last_turn(session_id: str, expect_query: str | None = None) -> bool:
             for _ in range(_CAS_RETRY):
                 turns, version = _load_session(session_id)
                 if not turns:
-                    return False
+                    return None
                 if expect_query is not None and turns[-1][0] != expect_query:
                     print(f"[Runtime] pop_last_turn 校验失败，最后一轮不是待重答的问题，跳过")
-                    return False
-                turns.pop()
+                    return None
+                popped = turns.pop()
                 if store.set_history_cas(session_id, turns, version):
-                    return True
+                    return popped
     except Exception as e:
         print(f"[Runtime] 弹轮后历史持久化失败: {e}")
+        return None
+    return None
+
+
+def restore_turn(session_id: str, turn: tuple[str, str]) -> bool:
+    """把被弹出的旧轮次写回会话末尾（重答失败时保住原版）。
+
+    只在「弹出后没有新轮次写入」的前提下调用：重答失败时 accept_answer 没被调用，
+    末尾仍是弹出前的状态，直接追加即还原。
+    """
+    if not turn:
         return False
-    return False
+    _persist_append(session_id, turn[0], turn[1])
+    return True
 
 
 async def _summarize_old_turns(session_id: str, turns: list[tuple[str, str]]):
