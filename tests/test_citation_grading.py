@@ -133,3 +133,71 @@ class TestDocMapParity:
     def test_empty(self):
         assert _build_doc_map([]) == []
         assert _build_doc_map(None) == []
+
+
+class TestMultiBatchNumbering:
+    """同一轮里多次强检索：编号必须在证据进入模型时分配一次，之后三处共用。
+
+    旧实现每批各自从 [1] 起编，routes 层再对累计 docs 重编号，第二批的 [1]
+    被改成 [7]——正文角标打开的就是另一份资料。
+    """
+
+    def _batch1(self):
+        return [_plain("甲"), _infer("甲—乙"), _plain("乙")]  # → [1] [G1] [2]
+
+    def _batch2(self):
+        return [_plain("丙"), _infer("丙—丁")]  # → 应编 [3] [G2]，而不是 [1] [G1]
+
+    def test_second_batch_continues_numbering_in_context(self):
+        """第二批的 ToolMessage 文本从第一批的尾部接着编"""
+        ctx1 = _build_context(self._batch1())
+        start = (2, 1)  # 第一批已注入 2 条正文 + 1 条推断
+        ctx2 = _build_context(self._batch2(), start=start)
+        assert "[3] 原文" in ctx2 and "[G2] 推断" in ctx2
+        assert "[1] 原文" not in ctx2 and "[G1]" not in ctx2
+        # 第一批不受影响
+        assert "[1] 原文" in ctx1 and "[2] 原文" in ctx1
+
+    def test_registered_doc_map_matches_tool_message(self):
+        """sink 登记的 doc_map 与两批 ToolMessage 文本里的编号逐条对得上"""
+        from framework.chat_agent import _count_injected, _register_doc_map
+
+        sink = {}
+        b1, b2 = self._batch1(), self._batch2()
+
+        start1 = _count_injected(sink.get("doc_map"))
+        _register_doc_map(sink, b1)
+        ctx1 = _build_context(b1, start=start1)
+
+        start2 = _count_injected(sink.get("doc_map"))
+        _register_doc_map(sink, b2)
+        ctx2 = _build_context(b2, start=start2)
+
+        dm = sink["doc_map"]
+        assert [d["n"] for d in dm] == ["1", "G1", "2", "3", "G2"]
+        # 每条登记的编号都能在对应批次的文本里找到头标
+        for d, ctx in zip(dm[:3], [ctx1] * 3):
+            assert f"[{d['n']}] " in ctx
+        for d in (dm[3], dm[4]):
+            assert f"[{d['n']}] " in ctx2
+
+    def test_register_accumulates_across_batches(self):
+        from framework.chat_agent import _count_injected, _register_doc_map
+
+        sink = {}
+        _register_doc_map(sink, [_plain("a")])
+        assert _count_injected(sink["doc_map"]) == (1, 0)
+        _register_doc_map(sink, [_infer("x")])
+        assert _count_injected(sink["doc_map"]) == (1, 1)
+        _register_doc_map(sink, [_plain("b"), _plain("c")])
+        assert _count_injected(sink["doc_map"]) == (3, 1)
+        assert [d["n"] for d in sink["doc_map"]] == ["1", "G1", "2", "3"]
+
+    def test_flattened_doc_map_equals_registered(self):
+        """两批登记出的清单 == 把两批拼起来一次性编的清单（ judges / 前端拿到的都是它）"""
+        from framework.chat_agent import _register_doc_map
+
+        sink = {}
+        _register_doc_map(sink, self._batch1())
+        _register_doc_map(sink, self._batch2())
+        assert sink["doc_map"] == _build_doc_map(self._batch1() + self._batch2(), include_text=True)

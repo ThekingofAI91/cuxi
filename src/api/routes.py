@@ -1380,7 +1380,13 @@ async def persona_query_endpoint(http_request: Request, request: PersonaQueryReq
                         "retrieved_docs": accumulated.get("retrieved_docs", []),
                         "info_gap_questions": info_gap_qs,
                         "graph_used": bool(accumulated.get("graph_used", False)),
-                        "doc_map": _build_doc_map(accumulated.get("retrieved_docs", []) or []),
+                        # 编号在证据进入模型时已定（framework/chat_agent.py 的 sink["doc_map"]），
+                        # 这里原样转发，不再对累计 docs 重编号——重编会让角标指错资料。
+                        # 只有上游没带清单时（测试 mock / 旧实现）才按 docs 现算一份。
+                        "doc_map": (
+                            accumulated["doc_map"] if "doc_map" in accumulated
+                            else _build_doc_map(accumulated.get("retrieved_docs", []) or [])
+                        ),
                     })
                     # 记忆提取改为「停顿触发」：每轮回答后只攒轮次、重置 5 分钟倒计时，
                     # 用户停下 5 分钟才把这批对话一次性交给提取。聊 10 轮 = 2 次调用
@@ -1450,7 +1456,7 @@ async def persona_query_endpoint(http_request: Request, request: PersonaQueryReq
             graph_used = bool(result_box.get("graph_used", False))
 
             # 引用标注映射：正文 [n] / 推断 [Gk] → 资料（来源/章节），前端渲染悬浮出处。
-            # 编号与 _build_context 的两套序列一致，规则见 _build_doc_map。
+            # 编号在证据进入模型时已由 chat_agent 分配一次，这里只转发。
             _doc_map = result_box.get("doc_map") or []
 
             yield f"data: {json.dumps({'type': 'trace', 'route_history': route_history})}\n\n"

@@ -442,6 +442,7 @@ async def get_system_answer(question: str, scene: str = "persona", character: st
     async with httpx.AsyncClient(timeout=240.0, trust_env=False) as client:
         response = await client.post(
             "http://localhost:8000/persona/eval_query",
+            headers={"X-Admin-Token": os.environ.get("MONITOR_TOKEN", "")},
             json={
                 "query": question,
                 "character_id": character,
@@ -453,9 +454,15 @@ async def get_system_answer(question: str, scene: str = "persona", character: st
             return {"answer": f"ERROR: HTTP {response.status_code}", "contexts": [], "retrieval_trace": {}}
 
         data = response.json()
+        doc_map = data.get("doc_map") or []
+        numbered_contexts = [
+            f"[{entry['n']}] {entry['source']} {entry['heading']}\n{entry['text']}"
+            for entry in doc_map if "text" in entry
+        ]
         return {
             "answer": data.get("answer", ""),
-            "contexts": data.get("contexts", []),
+            "contexts": numbered_contexts or data.get("contexts", []),
+            "doc_map": doc_map,
             "retrieval_trace": data.get("retrieval_trace", {}),
             "route_history": data.get("route_history", []),
             # agent 档专用：这次请求调了几次检索工具（once/vector_only 恒为 0）

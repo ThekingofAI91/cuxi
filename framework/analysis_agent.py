@@ -288,9 +288,13 @@ def _record_boundary(trace, doc, kind: str, stitched: int = 0) -> None:
     }
 
 
-def _build_context(docs: list, trace=None) -> str:
+def _build_context(docs: list, trace=None, start: tuple[int, int] = (0, 0)) -> str:
     """
     构建 LLM 上下文。
+
+    start：本批之前已经注入的（正文块数, 推断块数）。同一轮对话里第二次强检索
+    传 (6, 1) 就从 [7]/[G2] 接着编，ToolMessage 里的编号与第一批共用一套序列。
+    不传就是从零开始（单批调用方的行为不变）。
 
     ★两套编号必须分开（2026-10-19）：
       正文块 → [1]..[N]，头标「原文」，正文里的 [n] 只能指这些；
@@ -315,8 +319,8 @@ def _build_context(docs: list, trace=None) -> str:
     from src.retrieval.stitch import with_continuation
 
     context_parts = []
-    plain_i = 0   # 正文块序号
-    infer_i = 0   # 推断证据序号
+    plain_i = int(start[0])   # 正文块序号（接着前面已注入的批次往下数）
+    infer_i = int(start[1])   # 推断证据序号
     for doc in docs:
         meta = doc.metadata or {}
         source = meta.get("source") or "未知来源"

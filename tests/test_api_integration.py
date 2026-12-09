@@ -374,6 +374,8 @@ def test_cache_replays_citations_graph_and_questions_without_shared_mutation(cli
     async def rich_answer(state, on_stage=None):
         calls.append(state)
         return {"final_answer": "原文依据 [1]，图谱推断 [G1]。", "retrieved_docs": docs,
+                "doc_map": [{"n": "1", "kind": "source", "source": "原著", "heading": "第一章"},
+                            {"n": "G1", "kind": "infer", "source": "图谱", "heading": ""}],
                 "graph_used": True, "route_history": ["chat_agent", "retrieval_agent"],
                 "info_gap_questions": questions}
 

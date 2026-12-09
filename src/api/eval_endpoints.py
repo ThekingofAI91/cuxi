@@ -147,6 +147,7 @@ async def persona_eval_endpoint(http_request: Request, request: EvalQueryRequest
             return {
                 "answer": result.get("final_answer", "") or result.get("analysis", ""),
                 "contexts": ctxs,
+                "doc_map": result.get("doc_map") or [],
                 "analysis": (result.get("analysis") or "")[:500],
                 "retrieval_trace": result.get("retrieval_trace") or {},
                 "route_history": routes,

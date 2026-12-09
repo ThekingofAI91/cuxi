@@ -17,16 +17,19 @@
 from __future__ import annotations
 
 from src.core.utils import strip_doc_ext
+from src.retrieval.stitch import with_continuation
 
 
-def build_doc_map(docs: list) -> list[dict]:
+def build_doc_map(docs: list, start: tuple[int, int] = (0, 0), *, include_text: bool = False) -> list[dict]:
     """把注入的资料转成前端角标映射，两套编号分开：正文 1..N，图谱推断 G1..Gn。
 
     kind 字段供前端区分样式：source = 原文，infer = 推断（不是原文字句）。
     来源去掉 .pdf/.epub 后缀，界面上只显示著作名。
+    start：本批之前已经注入的（正文块数, 推断块数），编号接着往下排。
     """
     doc_map: list[dict] = []
-    plain_n = infer_n = 0
+    plain_n = int(start[0])
+    infer_n = int(start[1])
     for d in docs or []:
         meta = d.metadata or {}
         if meta.get("kg_inferred"):
@@ -45,6 +48,9 @@ def build_doc_map(docs: list) -> list[dict]:
                 "source": strip_doc_ext(meta.get("source", "")),
                 "heading": meta.get("heading", ""),
             })
+        if include_text:
+            raw = d.page_content or ""
+            doc_map[-1]["text"] = raw.strip() if meta.get("kg_inferred") else with_continuation(raw, meta)[0]
     return doc_map
 
 

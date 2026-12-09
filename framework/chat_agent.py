@@ -424,8 +424,11 @@ def build_search_tool(
             "new": _new_n,
         })
 
-        sink["docs"] = _prev + docs
-        sink["graph_used"] = bool(sink.get("graph_used")) or graph_used
+        # ★编号在证据进入模型时分配一次，之后谁都不许再重编：
+        # 模型看到的 ToolMessage、前端 doc_map、判官清单共用 sink["doc_map"] 这一份。
+        # 旧实现每批检索各自从 [1] 起编（_build_context 每次从零数），而 routes 层
+        # 又对累计 docs 重新编号，第二批的 [1] 被改成 [7]，正文角标就打开了另一份资料。
+        _start = _count_injected(sink.get("doc_map"))
 
         if error:
             print(f"[Chat Agent] search_library 检索出错: {error}")
@@ -434,8 +437,15 @@ def build_search_tool(
             print("[Chat Agent] search_library 无命中")
             return "资料库里没有查到相关内容。请凭你自己的记忆与判断回答，不要编造具体出处。"
 
-        print(f"[Chat Agent] search_library 命中 {len(docs)} 条（strong={strong}）")
-        return render_docs_for_tool(docs, strong=strong)
+        result = render_docs_for_tool(docs, strong=strong, start=_start)
+        sink["docs"] = _prev + docs
+        sink["graph_used"] = bool(sink.get("graph_used")) or (
+            graph_used and any((d.metadata or {}).get("kg_inferred") for d in docs)
+        )
+        if strong:
+            _register_doc_map(sink, docs)
+        print(f"[Chat Agent] search_library 注入 {len(docs)} 条（strong={strong}）")
+        return result
 
     return StructuredTool.from_function(
         coroutine=_search,
@@ -445,8 +455,27 @@ def build_search_tool(
     )
 
 
-def render_docs_for_tool(docs: list, strong: bool = True) -> str:
+def _count_injected(doc_map: list | None) -> tuple[int, int]:
+    """已登记进清单的（正文块数, 推断块数），作为下一批的起始编号。"""
+    plain = sum(1 for d in doc_map or [] if d.get("kind") != "infer")
+    infer = len(doc_map or []) - plain
+    return plain, infer
+
+
+def _register_doc_map(sink: dict, docs: list) -> None:
+    """把本批证据按顺序登记进 sink["doc_map"]，编号接着已登记的往下排。"""
+    from src.api.doc_refs import build_doc_map
+
+    plain, infer = _count_injected(sink.get("doc_map"))
+    sink["doc_map"] = list(sink.get("doc_map") or []) + build_doc_map(docs, start=(plain, infer), include_text=True)
+
+
+def render_docs_for_tool(docs: list, strong: bool = True, start: tuple[int, int] = (0, 0)) -> str:
     """把检索结果渲染成回填给模型的 ToolMessage 文本。
+
+    start：本批之前已经注入的（正文块数, 推断块数），原样转给 _build_context——
+    同一轮第二次强检索从 (6, 0) 起，模型看到的就是 [7]..[12]，与第一批的 [1]..[6]
+    共用一套序列。编号在证据进入模型时定死，前端 doc_map 与判官清单都按这一份对齐。
 
     话术跟着**检索力度**走，而不是跟着分区走——力度决定"这批资料有多可信"：
     - 强检索：资料是"参考资料"，必须带【引用标注】规则。这条规则原本挂在
@@ -461,7 +490,7 @@ def render_docs_for_tool(docs: list, strong: bool = True) -> str:
         body = _build_light_context(docs)
         return f"【你记得的事】\n{body}" if body else ""
 
-    body = _build_context(docs)
+    body = _build_context(docs, start=start)
     return f"""以下是检索到的资料，两套编号不可混用。
 
 【引用标注】
@@ -634,7 +663,7 @@ async def run_chat_agent(
 
     await _stage("chat_agent")
 
-    sink: dict = {"docs": [], "graph_used": False}
+    sink: dict = {"docs": [], "doc_map": [], "graph_used": False}
     tool = build_search_tool(
         sink, history=history, on_retrieval=_stage,
         graph=state.get("graph_enabled"),
@@ -740,6 +769,7 @@ async def run_chat_agent(
 
         answer = "".join(answer_parts).strip()
         docs = sink.get("docs") or []
+        doc_map = sink.get("doc_map") or []
         print(f"[Chat Agent] 完成：检索 {len(docs)} 条，回答 {len(answer)} 字")
 
         # ---- 兜底：模型空手但资料已查到，别让检索白花钱 ----
@@ -754,6 +784,8 @@ async def run_chat_agent(
                 if zone == "entertainment"
                 else _build_context(docs)
             )
+            from src.api.doc_refs import build_doc_map
+            doc_map = build_doc_map(docs, include_text=True) if zone != "entertainment" else []
             print("[Chat Agent] 模型空手但有资料，带资料重生成一次")
             _round_start = time.perf_counter()
             _round_tokens.clear()
@@ -794,6 +826,8 @@ async def run_chat_agent(
             "analysis": answer,
             "retrieved_docs": docs,
             "graph_used": bool(sink.get("graph_used")),
+            # 证据进入模型时定下的编号清单：正文 [n]、前端出处弹窗、判官共用这一份
+            "doc_map": doc_map,
             "retrieval_calls": retrieval_calls,
             # 每次工具调用的检索式与新增条数（诊断「为什么要查第二次」用）
             "retrieval_queries": sink.get("queries") or [],
