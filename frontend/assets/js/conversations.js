@@ -203,6 +203,51 @@ function addMessage(type, content, extra = {}) {
   saveState();
 }
 
+function copyChatMessages(source) {
+  const messages = structuredClone(source);
+  for (const message of messages) {
+    if (message.type === 'user') {
+      message.extra = { turn_id: crypto.randomUUID() };
+      continue;
+    }
+    if (message.type !== 'assistant') continue;
+    const versions = answerVersions(message).map(version => {
+      const { turn_id, ...extra } = version.extra;
+      return { ...version, extra };
+    });
+    const selected = message.extra?.variantIndex ?? versions.length - 1;
+    message.extra = { ...versions[selected].extra };
+    if (versions.length > 1) Object.assign(message.extra, { variants: versions, variantIndex: selected });
+  }
+  return messages;
+}
+
+function openChatCopy(source, suffix, messages) {
+  const branch = {
+    id: crypto.randomUUID(), sessionId: crypto.randomUUID(),
+    title: source.title + ' · ' + suffix, messages: copyChatMessages(messages), createdAt: Date.now(),
+    scene: 'persona', characterId: getConversationCharacter(source),
+  };
+  state.conversations.push(branch);
+  state.currentConversation = branch;
+  state.sessionId = branch.sessionId;
+  state.currentCharacter = branch.characterId;
+  applyTheme(themeFor(branch.characterId));
+  updateEmptyState();
+  queryInput.value = '';
+  autoResize(queryInput);
+  saveState();
+  renderConversations();
+  renderMessages();
+  queryInput.focus();
+}
+
+function branchConversation(index) {
+  const source = state.currentConversation;
+  if (!source || source.messages[index]?.type !== 'assistant') return;
+  openChatCopy(source, '分支', source.messages.slice(0, index + 1));
+}
+
 function renderConversations() {
   const sceneConvs = currentCharacterConvs();
   if (!sceneConvs || sceneConvs.length === 0) {

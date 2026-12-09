@@ -95,6 +95,7 @@ function renderMessages() {
                 <button class="msg-act" type="button" data-regen="1" title="换个说法，重新回答这条消息">↻ 重新生成</button>
                 <button class="msg-act${state._ttsIdx === i ? ' tts-on' : ''}" type="button" data-tts-idx="${i}" title="朗读这段回答">${state._ttsIdx === i ? '停止' : '朗读'}</button>
               </div>` : '';
+      const branchButton = `<button class="msg-act" type="button" data-branch-idx="${i}">从此分支</button>`;
       html += `
         <div class="message-group${animClass}">
           <div class="message-row">
@@ -103,7 +104,7 @@ function renderMessages() {
               <div class="md-body">${renderMarkdownLite(isImmersiveTheme() ? stripMetaSections(msg.content) : msg.content, msg.extra?.doc_map)}</div>
               ${citeReport}
               ${graphTag ? `<div class="agent-badges">${graphTag}</div>` : ''}${recoveredTag}
-              ${actions}${variantBar}
+              ${actions}${variantBar}${branchButton}
               <div class="message-ts"><span class="ai-tag" title="本条内容由人工智能生成（AI-generated content）">AI 生成</span>${formatTime()}</div>
             </div>
           </div>
@@ -178,6 +179,9 @@ function renderMessages() {
   chatScroll.querySelectorAll('[data-variant-idx]').forEach(btn => {
     btn.addEventListener('click', () =>
       switchVariant(Number(btn.dataset.variantIdx), Number(btn.dataset.variantDir)));
+  });
+  chatScroll.querySelectorAll('[data-branch-idx]').forEach(btn => {
+    btn.addEventListener('click', () => branchConversation(Number(btn.dataset.branchIdx)));
   });
   if (request?.text) updateStreamingBubble();
   else if (request?.hint) updateThinkingText(request.hint);
