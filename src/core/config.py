@@ -242,6 +242,8 @@ class Settings(BaseSettings):
 
     # ---- API 配置 ----
     production_mode: bool = False
+    readiness_collections: str = "persona_jung,persona_adler,persona_wangyangming"
+    readiness_cache_seconds: float = Field(default=30, gt=0)
     warmup_enabled: bool = True
     api_host: str = "127.0.0.1"
     api_port: int = 8000

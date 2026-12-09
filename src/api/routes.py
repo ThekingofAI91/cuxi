@@ -624,6 +624,14 @@ async def health_check():
     return {"status": "ok", "message": "Multi-Agent RAG Persona Chat is running"}
 
 
+@router.get("/ready")
+async def readiness():
+    from src.api.readiness import check_readiness
+
+    result = await asyncio.to_thread(check_readiness)
+    return JSONResponse(result, status_code=200 if result["ready"] else 503)
+
+
 @router.delete("/conversation/{session_id}")
 async def delete_conversation(http_request: Request, session_id: str):
     """
