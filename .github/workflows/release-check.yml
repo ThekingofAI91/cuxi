@@ -1,0 +1,45 @@
+name: Release checks
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      preflight_url:
+        description: HTTPS staging URL for live smoke checks
+        required: false
+        type: string
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: |
+          python -m pip install torch==2.13.0 --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install -r requirements.txt pytest pytest-asyncio
+      - run: python -m pytest tests -q
+        env:
+          WARMUP_ENABLED: 'false'
+      - run: node --test tests/*.test.cjs
+      - run: |
+          docker build -t chuxi:${GITHUB_SHA} .
+          docker run --rm -d --name chuxi-smoke -p 127.0.0.1:8000:8000 -e PRODUCTION_MODE=true -e WARMUP_ENABLED=false chuxi:${GITHUB_SHA}
+          curl -fsS --retry 20 --retry-connrefused http://127.0.0.1:8000/health
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8000/ready)" = 503
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8000/admin/stats)" = 403
+          curl -fsS http://127.0.0.1:8000/persona/characters
+      - name: Verify deployed HTTPS and resume
+        if: github.event_name == 'workflow_dispatch' && inputs.preflight_url != ''
+        env:
+          PREFLIGHT_URL: ${{ inputs.preflight_url }}
+          PROBE_ACCOUNT: ${{ secrets.CHUXI_PROBE_ACCOUNT }}
+          CHUXI_PROBE_PASSWORD: ${{ secrets.CHUXI_PROBE_PASSWORD }}
+          CHUXI_PROBE_ADMIN_TOKEN: ${{ secrets.CHUXI_PROBE_ADMIN_TOKEN }}
+        run: python scripts/release_probe.py "$PREFLIGHT_URL" --account "$PROBE_ACCOUNT" --roundtable
