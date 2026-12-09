@@ -71,6 +71,7 @@ from src.api.deps import (
     get_current_user,
     set_auth_cookie as _set_auth_cookie,
     require_admin as _require_admin,
+    require_operations,
     sampling_for as _sampling_for,
 )
 from src.api.graph_admin import (
@@ -160,14 +161,20 @@ def _persist_session_db(session_id: str) -> None:
         print(f"[History] 写入会话持久化失败: {e}")
 
 
+def _admin_request(request: Request, token: str = "") -> None:
+    if settings.production_mode:
+        require_operations(request)
+    else:
+        _require_admin(request.headers.get("X-Admin-Token") or token)
+
+
 @router.get("/admin/stats")
-async def admin_stats(token: str = ""):
+async def admin_stats(request: Request, token: str = ""):
     """
     成本 / 错误监控：今日与本周汇总（请求数、错误、缓存命中率、费用、平均延迟、按角色拆分）。
     配置 MONITOR_TOKEN 后需带 ?token=xxx 访问；留空则直接可看（上线前务必设置）。
     """
-    if settings.monitor_token and token != settings.monitor_token:
-        raise HTTPException(status_code=403, detail="token 无效")
+    _admin_request(request, token)
     monitor = get_monitor()
     return {
         "today": monitor.summary(monitor.since_start_of_day()),
@@ -217,9 +224,9 @@ async def submit_feedback(payload: FeedbackIn, request: Request):
 
 
 @router.get("/admin/feedback")
-async def list_feedback(token: str = "", status: str = "", limit: int = 200):
+async def list_feedback(request: Request, token: str = "", status: str = "", limit: int = 200):
     """管理端拉取反馈列表（需 token）"""
-    _require_admin(token)
+    _admin_request(request, token)
     store = get_feedback_store()
     return {
         "items": store.list(status=status or None, limit=limit),
@@ -228,9 +235,9 @@ async def list_feedback(token: str = "", status: str = "", limit: int = 200):
 
 
 @router.post("/admin/feedback/{fid}/status")
-async def set_feedback_status(fid: int, payload: FeedbackStatusIn, token: str = ""):
+async def set_feedback_status(request: Request, fid: int, payload: FeedbackStatusIn, token: str = ""):
     """管理端标记反馈状态（pending/resolved/replied，需 token）"""
-    _require_admin(token)
+    _admin_request(request, token)
     row = get_feedback_store().set_status(fid, payload.status, payload.reply)
     if not row:
         raise HTTPException(status_code=404, detail="反馈不存在")
@@ -238,12 +245,12 @@ async def set_feedback_status(fid: int, payload: FeedbackStatusIn, token: str = 
 
 
 @router.get("/admin/dashboard")
-async def admin_dashboard(token: str = ""):
+async def admin_dashboard(request: Request, token: str = ""):
     """
     管理后台聚合数据（需 token）：用量监控 + 会话统计 + 自定义角色 + 知识图谱状态 + 反馈概览。
     前端 /admin 页面调用此接口渲染控制台。
     """
-    _require_admin(token)
+    _admin_request(request, token)
     now = time.time()
     # usage 见下方（圆桌数据后），先算会话与圆桌以确立 _known 过滤集
 
@@ -1422,7 +1429,7 @@ async def persona_query_endpoint(http_request: Request, request: PersonaQueryReq
             # 避免后台构建的成百次 LLM 调用与本次回答争夺 DeepSeek API / CPU（见上方注释）。
             # 失败退避：构建失败（如上游空响应熔断）后 1 小时内不自动重试，
             # 防止每次对话都重新触发一次注定失败的几百次 LLM 调用拖垮服务。
-            if (not was_cache_hit and settings.graph_rag_enabled and settings.graph_auto_build
+            if (not settings.production_mode and not was_cache_hit and settings.graph_rag_enabled and settings.graph_auto_build
                     and character.zone == "education"):
                 try:
                     from src.retrieval.knowledge_graph import graph_exists as _ge
@@ -1785,6 +1792,8 @@ async def persona_upload_document(
             status_code=400,
             detail=f"角色 '{character_id}' 不存在",
         )
+    if settings.production_mode and not character.is_custom:
+        require_operations(http_request)
 
     allowed_types = {".pdf", ".md", ".py", ".txt", ".java", ".cpp", ".c", ".js"}
     filename = file.filename or "unknown"

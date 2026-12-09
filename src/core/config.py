@@ -236,6 +236,7 @@ class Settings(BaseSettings):
     history_query_summary_timeout: float = Field(default=8.0, gt=0)
 
     # ---- API 配置 ----
+    production_mode: bool = False
     api_host: str = "127.0.0.1"
     api_port: int = 8000
     # CORS 允许来源，逗号分隔；上线后务必填具体域名（如 https://example.com）
@@ -280,7 +281,7 @@ class Settings(BaseSettings):
 
     # ---- 成本 / 监控 ----
     monitor_db_path: str = "./data/usage.db"     # 用量记录 SQLite 路径
-    monitor_token: str = ""              # 访问 /admin/stats 的令牌（留空则任何人可看，上线务必设置）
+    monitor_token: str = ""              # 运维令牌，留空时管理接口关闭
     cost_input_per_1m: float = 1.0       # 元 / 百万输入 token（DeepSeek-chat 约 1 元）
     cost_output_per_1m: float = 2.0      # 元 / 百万输出 token（DeepSeek-chat 约 2 元）
 

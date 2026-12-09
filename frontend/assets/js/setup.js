@@ -29,6 +29,7 @@
   let presets = [];
   let busy = false;
   let configured = false;   // 本次加载时后端是否已有可用 Key
+  let managed = false;
 
   // ---------- 基础 UI ----------
   // 已由服务端配置好：只展示「官方配置」，不出现地址 / Key / 模型名的任何片段
@@ -112,10 +113,12 @@
     presets = data.presets || [];
     renderPresets();
     configured = !!data.configured;
+    managed = !!data.official;
 
     // 服务端已有可用配置：一律按「官方配置」展示，不回填地址与模型名
-    if (configured) {
+    if (managed) {
       showOfficial(true);
+      if (!configured) setStatus('模型尚未由运维配置', 'err');
       return;
     }
     showOfficial(false);
@@ -202,8 +205,8 @@
     setupBtn.addEventListener('click', () => {
       setStatus('');
       openOverlay();
-      showOfficial(configured);
-      if (configured) return;
+      showOfficial(managed || configured);
+      if (managed || configured) return;
       apiKeyInput.value = '';   // 不回显明文；留空表示"不修改"
       apiKeyInput.placeholder = 'sk-...';
       saveBtn.textContent = '保存';

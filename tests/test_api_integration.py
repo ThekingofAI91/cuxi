@@ -452,13 +452,15 @@ def test_session_persist_and_meta(client):
     assert any(r["session_id"] == "persist-1" for r in rows)
 
 
-def test_admin_stats_reports_usage(client):
+def test_admin_stats_reports_usage(client, monkeypatch):
     c, _ = client
+    monkeypatch.setattr(settings, "monitor_token", "test-monitor")
     c.post(
         "/persona/query",
         json={"query": "你好", "session_id": "stats-1", "character_id": "jung"},
     )
-    stats = c.get("/admin/stats").json()
+    assert c.get("/admin/stats").status_code == 403
+    stats = c.get("/admin/stats", headers={"X-Admin-Token": "test-monitor"}).json()
     assert stats["today"]["requests"] >= 1
     assert stats["today"]["total_cost"] >= 0
     assert "jung" in stats["today"]["per_character"]

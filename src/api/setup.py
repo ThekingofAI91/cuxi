@@ -7,7 +7,7 @@ setup.py — 设置页接口（开源版：用户自己填 LLM API Key）
   POST /setup/test    用填写的配置真实发一次最小请求，验证 Key / 地址 / 模型通不通
 
 安全策略（重要）：
-  首次配置（尚未填 Key）永远放行——否则部署到服务器后，没法从浏览器完成初始化。
+  开发模式支持浏览器初始化；生产模式的保存及连通测试须持运维令牌。
   已完成配置后再改动，只允许「本机请求」或「持有 MONITOR_TOKEN 的请求」，
   避免服务暴露在公网时被人恶意替换 Key（换 Key 等于把调用成本转嫁给别人）。
 """
@@ -23,6 +23,7 @@ from pydantic import BaseModel, Field
 
 from src.core import runtime_config
 from src.core.config import settings
+from src.api.deps import require_operations
 
 router = APIRouter(tags=["setup"])
 
@@ -54,6 +55,9 @@ def _is_local(request: Request) -> bool:
 
 def _guard_write(request: Request) -> None:
     """已配置完成的服务，只允许本机或持管理员令牌的请求改配置。"""
+    if settings.production_mode:
+        require_operations(request)
+        return
     if not runtime_config.is_configured(settings):
         return  # 首次配置：放行
 
@@ -76,12 +80,12 @@ def _guard_write(request: Request) -> None:
 def _status_payload() -> dict:
     cfg = runtime_config.resolve(settings)
     configured = bool(cfg["api_key"])
-    if configured:
+    if configured or settings.production_mode:
         # 已配置（生产环境走服务端 .env）：对外只说「官方配置」。
         # 不回传 base_url / model / Key 片段——这些都属于运维细节，
         # 让前端根本拿不到，F12 里也翻不出来。
         return {
-            "configured": True,
+            "configured": configured,
             "official": True,
             "base_url": "",
             "model": "",

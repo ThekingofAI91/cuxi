@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import time
+from hmac import compare_digest
 from typing import Optional
 
 from fastapi import HTTPException, Request, Response
@@ -80,9 +81,13 @@ def set_auth_cookie(response: Response, token: str) -> None:
 
 
 def require_admin(token: str) -> None:
-    """管理端读取接口鉴权：设置 monitor_token 后必须带 ?token=xxx"""
-    if settings.monitor_token and token != settings.monitor_token:
+    if not settings.monitor_token or not compare_digest(token.encode(), settings.monitor_token.encode()):
         raise HTTPException(status_code=403, detail="token 无效")
+
+
+def require_operations(request: Request) -> None:
+    """生产运维端点只接受请求头中的令牌，防止令牌出现在 URL 日志中。"""
+    require_admin(request.headers.get("X-Admin-Token", ""))
 
 
 def sampling_for(character) -> Optional[dict]:

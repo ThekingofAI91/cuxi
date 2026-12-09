@@ -189,9 +189,7 @@ document.getElementById('tokenInput').addEventListener('input', e => {
 setTokenUI();
 
 async function fetchJSON(url) {
-  const token = getToken();
-  const sep = url.includes('?') ? '&' : '?';
-  const resp = await fetch(url + sep + 'token=' + encodeURIComponent(token));
+  const resp = await fetch(url, { headers: { 'X-Admin-Token': getToken() } });
   if (resp.status === 403) {
     showErr('令牌无效或缺失：请在右上角输入 monitor_token 后刷新。');
     throw new Error('403');
@@ -362,9 +360,9 @@ async function markStatus(id, status) {
     if (!reply.trim()) { alert('请先填写回复内容'); return; }
   }
   try {
-    const resp = await fetch('/admin/feedback/' + id + '/status?token=' + encodeURIComponent(getToken()), {
+    const resp = await fetch('/admin/feedback/' + id + '/status', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'X-Admin-Token': getToken() },
       body: JSON.stringify({ status, reply }),
     });
     if (resp.status === 403) { showErr('令牌无效或缺失'); return; }
