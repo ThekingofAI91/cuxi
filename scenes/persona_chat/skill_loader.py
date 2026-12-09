@@ -27,6 +27,7 @@ Anthropic Agent Skills 风格的 Markdown 包：
 from __future__ import annotations
 
 import json
+import os
 import re
 import threading
 from dataclasses import dataclass, field
@@ -34,7 +35,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 # 内置技能根目录；自建角色技能与其元数据 JSON 放在同一 custom/ 目录。
-SKILL_DIR = Path("data/persona_chat/skills")
+SKILL_DIR = Path(os.environ.get("PERSONA_SKILL_DIR", "data/persona_chat/skills"))
 
 # 传奇叙述者不走角色装配，单独按名字取
 LEGEND_SKILL_NAME = "legend-narrator"

@@ -2,6 +2,7 @@
 # 首次构建约 10-15 分钟（torch CPU + 依赖），启动后 20-30 秒模型预热
 services:
   app:
+    image: "${RELEASE_IMAGE:-chuxi:local}"
     build: .
     container_name: gkrm-app
     ports:
@@ -16,6 +17,10 @@ services:
     # 4G 内存机器的保守参数（8G 可删掉这组）
     environment:
       TORCH_NUM_THREADS: "4"
+      PRODUCTION_MODE: "true"
+      AUTH_COOKIE_SECURE: "true"
+      MEMORY_ENABLED: "${MEMORY_ENABLED:-false}"
+      APP_WORKERS: "1"
 
 volumes:
   model_cache:

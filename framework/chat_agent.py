@@ -690,7 +690,7 @@ async def run_chat_agent(
         if on_stage is not None:
             await on_stage(name)
 
-    print(f"\n[Chat Agent] 收到 query: {query}")
+    print(f"\n[Chat Agent] 收到问题（{len(query)} 字）")
     print(f"[Chat Agent] 分区: {zone} | 历史轮次: {len(history)}")
 
     await _stage("chat_agent")

@@ -58,8 +58,11 @@ data/*.db-wal
 data/*.json
 data/persona_chat/custom/
 data/persona_chat/graphs/
+data/persona_chat/legends/
 data/persona_chat/memory/
 data/raw/*
+.env.*
+!.env.example
 
 # 保留：data/persona_chat/**/*.md（角色卡与人设材料，约 0.15 MB，属源码）
 

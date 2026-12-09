@@ -1268,8 +1268,8 @@ async def persona_query_endpoint(http_request: Request, request: PersonaQueryReq
     _user = get_current_user(http_request)
     _rate_subject = f"user:{_user['id']}" if _user else client_ip
     logger.info(
-        "start ip=%s user=%s char=%s q=%r",
-        client_ip, _user["account"] if _user else "-", request.character_id or "jung", request.query[:60],
+        "start ip=%s user=%s char=%s question_chars=%d",
+        client_ip, _user["id"] if _user else "-", request.character_id or "jung", len(request.query),
     )
     t0 = time.time()
     _check_rate(_rate_subject, per_minute=settings.rate_limit_per_minute, per_day=settings.rate_limit_per_day)
@@ -2079,7 +2079,7 @@ async def persona_upload_document(
         require_operations(http_request)
 
     allowed_types = {".pdf", ".md", ".py", ".txt", ".java", ".cpp", ".c", ".js"}
-    filename = file.filename or "unknown"
+    filename = (file.filename or "unknown").replace("\\", "/").rsplit("/", 1)[-1]
     file_ext = "." + filename.split(".")[-1].lower() if "." in filename else ""
 
     if file_ext not in allowed_types:
@@ -2099,6 +2099,7 @@ async def persona_upload_document(
             detail=f"文件超过大小限制（最大 {settings.upload_max_mb}MB）",
         )
 
+    file_path = None
     try:
         upload_dir = Path("data/raw")
         upload_dir.mkdir(parents=True, exist_ok=True)
@@ -2186,12 +2187,17 @@ async def persona_upload_document(
             status="completed",
         )
 
+    except HTTPException:
+        raise
     except Exception as e:
         print(f"[Persona Upload] 文档处理失败: {e}")
         raise HTTPException(
             status_code=500,
             detail=f"文档处理失败: {str(e)}",
         )
+    finally:
+        if file_path is not None:
+            file_path.unlink(missing_ok=True)
 
 
 # ============================================================

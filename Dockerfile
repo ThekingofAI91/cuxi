@@ -10,7 +10,8 @@ ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1 \
     HF_HOME=/app/models \
-    TOKENIZERS_PARALLELISM=false
+    TOKENIZERS_PARALLELISM=false \
+    PERSONA_SKILL_DIR=/app/persona_skills
 
 WORKDIR /app
 
@@ -20,7 +21,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 # 1) CPU 版 torch（约 200MB，比 CUDA 版小一个数量级）
-RUN pip install --no-cache-dir torch --index-url https://download.pytorch.org/whl/cpu
+RUN pip install --no-cache-dir torch==2.13.0 --index-url https://download.pytorch.org/whl/cpu
 
 # 2) 锁定版本的其余依赖（torch 已满足，pip 会跳过）
 COPY requirements.txt .
@@ -31,6 +32,7 @@ COPY . .
 # 非 root 运行；预建挂载点
 RUN useradd -m appuser \
     && mkdir -p /app/chroma_db /app/data /app/models /app/logs \
+    && cp -a /app/data/persona_chat/skills /app/persona_skills \
     && chown -R appuser:appuser /app
 USER appuser
 
@@ -43,4 +45,4 @@ HEALTHCHECK --interval=30s --timeout=10s --start-period=90s --retries=3 \
 # --proxy-headers: nginx 反代后信任 X-Forwarded-For（否则限流按反代 IP 计数，形同虚设）
 # --no-server-header: 抹掉 server: uvicorn 指纹
 CMD ["python", "-m", "uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000", \
-     "--proxy-headers", "--no-server-header"]
+     "--workers", "1", "--proxy-headers", "--no-server-header"]
