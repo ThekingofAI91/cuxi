@@ -82,7 +82,7 @@ async function loadLegendSaves() {
   lgSaves.textContent = '';
   _lgSetLobbyStatus('正在读取故事…');
   try {
-    const r = await fetch('/persona/legends');
+    const r = await scopedFetch('/persona/legends');
     if (!r.ok) throw new Error('HTTP ' + r.status);
     const d = await r.json();
     lgState.saves = d.legends || [];
@@ -148,7 +148,7 @@ async function deleteLegendSave(id, title) {
   if (lgState.entering) return;
   if (!window.confirm(`删除《${title || '这个存档'}》？剧情会一起删掉，无法恢复。`)) return;
   try {
-    const r = await fetch(`/persona/legend/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    const r = await scopedFetch(`/persona/legend/${encodeURIComponent(id)}`, { method: 'DELETE' });
     if (!r.ok) throw new Error('HTTP ' + r.status);
     toast('已删除');
     loadLegendSaves();
@@ -318,7 +318,7 @@ async function createLegend() {
   _lgSetSetupStatus('正在创建故事…');
   let storyId;
   try {
-    const r = await fetch('/persona/legend/create', {
+    const r = await scopedFetch('/persona/legend/create', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -389,7 +389,7 @@ async function openLegendSave(id) {
 }
 
 async function _lgReadSave(id) {
-  const r = await fetch(`/persona/legend/${encodeURIComponent(id)}`);
+  const r = await scopedFetch(`/persona/legend/${encodeURIComponent(id)}`);
   if (!r.ok) {
     const error = await r.json().catch(() => ({}));
     throw new Error(error.detail || `HTTP ${r.status}`);
@@ -618,7 +618,7 @@ async function _lgRequest(action) {
   };
 
   try {
-    const resp = await fetch(`/persona/legend/${encodeURIComponent(s.id)}/act`, {
+    const resp = await scopedFetch(`/persona/legend/${encodeURIComponent(s.id)}/act`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ action: action || '', history: [] }),

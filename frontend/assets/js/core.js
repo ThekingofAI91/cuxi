@@ -234,7 +234,7 @@ function currentCharacterConvs() {
 // 即使刷新/重启后本地判断也能稳定返回正确角色。
 function verifyConversationOwner(conv) {
   if (!conv || !conv.sessionId) return;
-  fetch('/conversation/' + encodeURIComponent(conv.sessionId) + '/meta')
+  scopedFetch('/conversation/' + encodeURIComponent(conv.sessionId) + '/meta')
     .then(r => r.json())
     .then(meta => {
       if (!meta || !meta.known || !meta.character) return; // 后端无记录：保持本地判断

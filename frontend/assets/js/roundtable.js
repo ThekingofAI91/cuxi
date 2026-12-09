@@ -108,7 +108,8 @@ function _rtSetSetupStatus(text) {
 
 function _rtSavedSession() {
   try {
-    const saved = JSON.parse(localStorage.getItem(RT_SAVED_SESSION_KEY) || 'null');
+    const key = scopedStorageKey(RT_SAVED_SESSION_KEY);
+    const saved = key && JSON.parse(localStorage.getItem(key) || 'null');
     return saved && typeof saved.session_id === 'string' ? saved : null;
   } catch (e) { return null; }
 }
@@ -116,7 +117,8 @@ function _rtSavedSession() {
 function _rtRememberSession(sessionId, topic, status = 'running') {
   if (!sessionId) return;
   try {
-    localStorage.setItem(RT_SAVED_SESSION_KEY, JSON.stringify({ session_id: sessionId, topic: topic || '', status }));
+    const key = scopedStorageKey(RT_SAVED_SESSION_KEY);
+    if (key) localStorage.setItem(key, JSON.stringify({ session_id: sessionId, topic: topic || '', status }));
   } catch (e) { /* 本地存储不可用时，当前页面仍可继续。 */ }
   _rtUpdateResumeEntry();
 }
@@ -478,7 +480,7 @@ async function _rtSendChoice(id, decisionId, runId = rtState._runId) {
   // null 仅用于关闭面板/离开页面，不是放弃点将，也不是结束讨论。
   if (!id || !rtState.sessionId || runId !== rtState._runId) return;
   if (!decisionId) throw new Error('当前点将信息已失效，请刷新会议');
-  const resp = await fetch('/persona/roundtable/' + encodeURIComponent(rtState.sessionId) + '/choice', {
+  const resp = await scopedFetch('/persona/roundtable/' + encodeURIComponent(rtState.sessionId) + '/choice', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ character_id: id, decision_id: decisionId }),
@@ -491,7 +493,7 @@ async function _rtSendChoice(id, decisionId, runId = rtState._runId) {
 }
 
 async function _rtSnapshot(sessionId) {
-  const resp = await fetch('/persona/roundtable/' + encodeURIComponent(sessionId) + '/snapshot');
+  const resp = await scopedFetch('/persona/roundtable/' + encodeURIComponent(sessionId) + '/snapshot');
   if (!resp.ok) {
     const error = new Error(`暂时无法读取会议（HTTP ${resp.status}）`);
     error.status = resp.status;
@@ -524,7 +526,7 @@ function _rtRecoveryShow(status, message = '') {
 }
 
 async function _rtContinueSession(runId) {
-  const resp = await fetch('/persona/roundtable/' + encodeURIComponent(rtState.sessionId) + '/continue', {
+  const resp = await scopedFetch('/persona/roundtable/' + encodeURIComponent(rtState.sessionId) + '/continue', {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({}),
   });
   if (!resp.ok) {
@@ -545,7 +547,7 @@ async function _rtRecoverSession(sessionId, runId, error = '') {
         _rtNotice('这场会议记录已不存在，可以开始新会议。', 'error');
         _rtStageTeardown();
         try {
-          if ((_rtSavedSession() || {}).session_id === sessionId) localStorage.removeItem(RT_SAVED_SESSION_KEY);
+          if ((_rtSavedSession() || {}).session_id === sessionId) localStorage.removeItem(scopedStorageKey(RT_SAVED_SESSION_KEY));
         } catch (e) { /* ignore */ }
         _rtUpdateResumeEntry();
         return;
@@ -695,7 +697,7 @@ async function startRoundtable() {
   };
   let setupError = '';
   try {
-    const resp = await fetch('/persona/roundtable', {
+    const resp = await scopedFetch('/persona/roundtable', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
@@ -715,7 +717,7 @@ async function startRoundtable() {
       if ((_rtSavedSession() || {}).session_id === sessionId) {
         if (previousSession) _rtRememberSession(previousSession.session_id, previousSession.topic, previousSession.status);
         else {
-          try { localStorage.removeItem(RT_SAVED_SESSION_KEY); } catch (e) { /* ignore */ }
+          try { localStorage.removeItem(scopedStorageKey(RT_SAVED_SESSION_KEY)); } catch (e) { /* ignore */ }
           _rtUpdateResumeEntry();
         }
       }

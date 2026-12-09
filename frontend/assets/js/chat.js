@@ -242,7 +242,7 @@ async function sendQuery(query, opts = {}) {
     }
     body.history = pairedHistory;
 
-    const resp = await fetch('/persona/query', {
+    const resp = await scopedFetch('/persona/query', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),

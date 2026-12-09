@@ -67,7 +67,7 @@ function makeCharCard(char) {
 
 async function loadCharacters() {
   try {
-    const resp = await fetch('/persona/characters');
+    const resp = await scopedFetch('/persona/characters');
     if (!resp.ok) return;
     const data = await resp.json();
     state.characters = data.characters || [];
@@ -289,7 +289,7 @@ function deleteConversation(convId) {
   autoResize(queryInput);
 
   if (deletedConv.sessionId) {
-    fetch('/conversation/' + encodeURIComponent(deletedConv.sessionId), {
+    scopedFetch('/conversation/' + encodeURIComponent(deletedConv.sessionId), {
       method: 'DELETE',
       keepalive: true,
     }).catch(() => {});

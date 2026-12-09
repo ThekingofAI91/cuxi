@@ -61,10 +61,19 @@ function renderAuthEntry(user) {
 
 async function refreshAuthState() {
   try {
-    const resp = await fetch('/auth/me');
+    const resp = await fetch('/auth/me', { cache: 'no-store' });
+    if (!resp.ok) return;
     const data = await resp.json();
+    storageOwner = data.user?.id || '';
     renderAuthEntry(data.user || null);
-  } catch (e) { /* 服务未连接时保持默认文案 */ }
+  } catch (e) { /* 服务未连接时暂不读取本地账号数据 */ }
+}
+
+function reloadAfterAuthChange() {
+  try {
+    localStorage.setItem(AUTH_CHANGE_KEY, crypto.randomUUID());
+  } catch (error) { /* 浏览器禁用本地存储时仍然重载当前页 */ }
+  window.location.reload();
 }
 
 async function submitAuth() {
@@ -91,7 +100,7 @@ async function submitAuth() {
     renderAuthEntry(data.user);
     _setAuthStatus(`欢迎，${data.user.display_name || data.user.account}`, true);
     toast(isLogin ? '已登录' : '注册成功，已自动登录');
-    setTimeout(closeAuthModal, 700);
+    reloadAfterAuthChange();
   } catch (e) {
     _setAuthStatus((e.message || e) + (isLogin ? '' : '（换个账号试试？）'));
   } finally {
@@ -102,10 +111,10 @@ async function submitAuth() {
 
 async function logout() {
   try {
-    await fetch('/auth/logout', { method: 'POST' });
-  } catch (e) { /* 网络失败也按已退出处理（Cookie 交给过期） */ }
-  renderAuthEntry(null);
-  toast('已退出登录');
+    const response = await fetch('/auth/logout', { method: 'POST' });
+    if (!response.ok) throw new Error();
+    reloadAfterAuthChange();
+  } catch (e) { toast('退出失败，请重试'); }
 }
 
 // 注销账号（隐私政策"删除权"）：确认后删除账号与全部登录会话，不可恢复
@@ -126,7 +135,7 @@ async function deleteAccount() {
     }
     renderAuthEntry(null);
     closeAuthModal();
-    toast('账号已注销，相关数据已删除');
+    reloadAfterAuthChange();
   } catch (e) {
     _setAuthStatus('注销失败：' + (e.message || e));
   }
@@ -156,6 +165,3 @@ document.addEventListener('keydown', (e) => {
   const el = document.getElementById(id);
   if (el) el.addEventListener('keydown', (e) => { if (e.key === 'Enter') submitAuth(); });
 });
-
-// 启动时恢复会话态
-refreshAuthState();

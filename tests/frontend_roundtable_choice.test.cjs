@@ -110,6 +110,7 @@ function setup(respond = () => sse([{ type: 'end' }]), storage = new Map()) {
       setItem: (key, value) => storage.set(key, value),
       removeItem: key => storage.delete(key),
     },
+    scopedStorageKey: key => key,
     setInterval() { throw new Error('Choice must not schedule a countdown'); },
     setTimeout() { throw new Error('Choice must not auto-select later'); },
     escapeHtml: value => String(value ?? '').replaceAll('&', '&amp;')
@@ -120,6 +121,7 @@ function setup(respond = () => sse([{ type: 'end' }]), storage = new Map()) {
     },
   });
   vm.runInContext(source, context);
+  context.scopedFetch = context.fetch;
   vm.runInContext("rtState.sessionId = 'session'; rtState.selected = new Set(['a', 'b']);", context);
   context._rtBarText = () => {};
   context._rtScroll = () => {};

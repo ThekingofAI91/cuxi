@@ -49,7 +49,7 @@ async function researchCharacter() {
   cfResearchBtn.disabled = true;
   setCreateStatus('正在联网收集资料并生成人设草稿…', '');
   try {
-    const resp = await fetch('/persona/characters/research', {
+    const resp = await scopedFetch('/persona/characters/research', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -93,7 +93,7 @@ async function submitCreate() {
   cfCreateBtn.disabled = true;
   setCreateStatus('正在创建角色…', '');
   try {
-    const resp = await fetch('/persona/characters/create', {
+    const resp = await scopedFetch('/persona/characters/create', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -128,7 +128,7 @@ async function deleteCustomCharacter(id, name) {
   if (!id) return;
   if (!window.confirm(`确定删除自建角色「${name || id}」？\n该角色的知识库与对话记录将被清除，且不可恢复。`)) return;
   try {
-    const resp = await fetch('/persona/characters/' + encodeURIComponent(id), { method: 'DELETE' });
+    const resp = await scopedFetch('/persona/characters/' + encodeURIComponent(id), { method: 'DELETE' });
     if (!resp.ok) {
       const d = await resp.json().catch(() => ({}));
       throw new Error(d.detail || '删除失败');
