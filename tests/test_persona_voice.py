@@ -59,8 +59,7 @@ def test_generate_direct_response_injects_voice_and_relaxed_tokens():
 
     sys_msgs = [m[1] for m in captured["messages"] if m[0] == "system"]
     joined = "\n".join(sys_msgs)
-    assert role in joined, "人物 role_prompt 必须出现在系统提示中"
-    assert joined == role, "runtime 不应在完整角色技能外再补共享人设"
+    assert sys_msgs == [role, runtime._CONVERSATION_FOCUS], "角色技能只追加通用对话约束"
     assert joined.count(voice) == 1, "技能口吻应只注入一次"
 
 
@@ -74,5 +73,5 @@ def test_direct_messages_keep_skill_post_history_after_history():
         character_role_prompt=build_character_prompt(character), post_history_directive=post,
     )
     history_index = next(i for i, (_, text) in enumerate(messages) if "之前的问题" in text)
-    post_index = next(i for i, (_, text) in enumerate(messages) if text == post)
+    post_index = next(i for i, (_, text) in enumerate(messages) if text.startswith(post + "\n"))
     assert history_index < post_index < len(messages) - 1

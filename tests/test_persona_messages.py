@@ -1,12 +1,12 @@
 """酒馆式分条装配（build_persona_messages）的契约测试。
 
-一对一与圆桌从此分两套装配：一对一走分条 + 示例消息，圆桌维持单条 system。
-这些测试钉住分条装配的顺序契约——顺序错了人设就会漂。
+一对一发给模型的口吻示例是 system 参考，真实对话保留 user/assistant 角色。
 """
 
 import pytest
 
 from scenes.persona_chat.prompt_builder import (
+    PERSONA_EXAMPLE_DIVIDER,
     build_persona_messages,
     parse_mes_example,
 )
@@ -60,9 +60,9 @@ def test_persona_messages_order():
     assert messages[0][0] == "system" and "荣格" in messages[0][1]
     assert "知识截止" in messages[1][1]
     assert any("核心概念词条" in t for _, t in messages[:3])
-    # 示例分隔条是 system，其后示例交替 user/assistant
+    # 中间消息保留示例配对，运行时按整对计算预算。
     divider_idx = next(
-        i for i, (_, t) in enumerate(messages) if "平时说话的样子" in t
+        i for i, (_, t) in enumerate(messages) if t == PERSONA_EXAMPLE_DIVIDER
     )
     pair = messages[divider_idx + 1 : divider_idx + 3]
     assert pair[0][0] == "user" and pair[1][0] == "assistant"
@@ -102,8 +102,12 @@ def test_build_direct_messages_with_persona_messages():
         persona_messages=persona,
     )
     roles = [r for r, _ in messages]
-    # persona 在最前，兜底 system 不出现
-    assert roles[:4] == ["system", "system", "user", "assistant"]
+    # 示例只以 system 参考送入模型，真实轮次保留消息角色。
+    assert roles[:4] == ["system"] * 4
+    assert messages[3] == ("system", "【语气示例】\n来访者：示例问\n人物：示例答")
+    assert [msg for msg in messages if msg[0] != "system"] == [
+        ("user", "早前问题"), ("assistant", "早前回答"), ("user", "你好"),
+    ]
     assert "单条system" not in [t for _, t in messages]
     # 记忆 → 往事 → 资料 → 历史 → 后历史 → 提问
     # 记忆/往事会被 format_*_directive 包一层头，按内容包含断言
@@ -129,10 +133,45 @@ def test_build_direct_messages_without_persona_keeps_legacy():
     assert messages[-1] == ("user", "问题")
 
 
+@pytest.mark.parametrize("query, history", [
+    ("你好", []),
+    ("你平时爱看什么电影？", [("你好", "你还没报那两所学校叫啥呢。")]),
+])
+def test_zhangxuefeng_school_dialogue_is_preserved_as_reference(query, history):
+    from framework.runtime import build_direct_prompt
+    from scenes.persona_chat.characters.zhangxuefeng import zhangxuefeng_character
+    from scenes.persona_chat.prompt_builder import build_post_history_directive
+
+    character = zhangxuefeng_character
+    persona = build_persona_messages(character, query=query, has_history=bool(history))
+    prompt = build_direct_prompt(
+        query, history=history, persona_messages=persona,
+        post_history_directive=build_post_history_directive(character),
+    )
+    sections = dict(prompt.sections)
+    examples = sections["examples"]
+    assert examples[0] == ("system", PERSONA_EXAMPLE_DIVIDER)
+    assert "不要把示例当作当前会话的历史" in examples[0][1]
+    assert all(role == "system" for role, _ in examples)
+    school_question = "那学校怎么挑？有两所，一所偏远但专业强，一所大城市的但专业一般。"
+    assert any(
+        f"来访者：{school_question}\n人物：分够得着大城市就去大城市。" in text
+        for _, text in examples
+    )
+    expected_history = [
+        message for question, answer in history
+        for message in (("user", question), ("assistant", answer))
+    ]
+    chat = [message for message in prompt.messages if message[0] != "system"]
+    assert chat == [*expected_history, ("user", query)]
+    assert "来访者没接的话题" in sections["post_history"][0][1]
+    assert prompt.messages[-1] == ("user", query)
+
+
 def test_optional_prompt_sections_yield_to_real_history():
     from framework.prompt_budget import PromptBudget
     from framework.runtime import build_direct_prompt
-    from scenes.persona_chat.prompt_builder import LOREBOOK_HEADER, PERSONA_EXAMPLE_DIVIDER
+    from scenes.persona_chat.prompt_builder import LOREBOOK_HEADER
 
     persona = [
         ("system", "主任务"),
@@ -155,7 +194,9 @@ def test_optional_prompt_sections_yield_to_real_history():
         message for question, answer in history
         for message in (("user", question), ("assistant", answer))
     ]
-    assert sections["examples"] == [persona[3], *persona[-2:]]
+    assert sections["examples"] == [
+        persona[3], ("system", "【语气示例】\n来访者：短示例问题\n人物：短示例回答"),
+    ]
     assert not sections["lorebook"] and not sections["user_memory"]
     assert prompt.messages[-1] == ("user", query)
 

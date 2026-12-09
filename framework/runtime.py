@@ -371,6 +371,11 @@ def format_history_for_prompt(history: list[tuple[str, str]], max_turns: int = N
 # ============================================================
 
 _HISTORY_FACTS = "引用对话历史中的信息时，原样保留用户提供的数字、日期、名称和更正。"
+_CONVERSATION_FOCUS = (
+    "按来访者本轮的意思回复。单纯寒暄时自然简短地回应，来访者换话题时跟进新话题。"
+    "以来访者亲口提供或确认的信息为准来判断他的情况和需求。"
+    "你自己提过、来访者没接的话题，不要说成双方聊过的事，也不要在无关回复的结尾接着追问。"
+)
 
 
 def render_direct_context(context: str, zone: str) -> str:
@@ -424,21 +429,18 @@ def build_direct_prompt(
     default_system = config.direct_response_system_prompt if config else "你是一个友好的AI助手。"
     persona = persona_messages or [("system", character_role_prompt or default_system)]
     identity, lore_candidates, example_candidates = [], [], []
-    example_header = []
     for index, (role, content) in enumerate(persona):
-        if not content or (role, content) == ("system", PERSONA_HISTORY_DIVIDER):
+        if not content or (role == "system" and content in (PERSONA_HISTORY_DIVIDER, PERSONA_EXAMPLE_DIVIDER)):
             continue
         message = (role, content)
         if role != "system":
             example_candidates.append(message)
-        elif content == PERSONA_EXAMPLE_DIVIDER:
-            example_header = [message]
         elif index >= 2 and content.startswith(LOREBOOK_HEADER + "\n"):
             lore_candidates.append(message)
         else:
             identity.append(message)
 
-    instructions = [("system", post_history_directive)] if post_history_directive else []
+    instructions = [("system", "\n".join(filter(None, (post_history_directive, _CONVERSATION_FOCUS))))]
     discipline = [("system", agent_instruction)] if agent_instruction else []
     question = [("user", query)]
     tool_messages = list(tool_messages or [])
@@ -477,10 +479,12 @@ def build_direct_prompt(
         recent.insert(0, turn)
 
     examples = []
-    for pair in iter_example_pairs(example_candidates):
-        pair = list(pair)
-        if take(pair if examples else example_header + pair):
-            examples.extend(pair)
+    example_header = [("system", PERSONA_EXAMPLE_DIVIDER)]
+    for (_, sample_question), (_, sample_answer) in iter_example_pairs(example_candidates):
+        # 示例只供阅读，避免模型把示例来访者的台词接成当事人的上一轮。
+        example = ("system", f"【语气示例】\n来访者：{sample_question}\n人物：{sample_answer}")
+        if take([example] if examples else [*example_header, example]):
+            examples.append(example)
 
     lorebook = [message for message in lore_candidates if take([message])]
     memory, episode, summary_messages = [], [], []

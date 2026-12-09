@@ -1441,7 +1441,7 @@ async def persona_query_endpoint(http_request: Request, request: PersonaQueryReq
                 # 酒馆式装配：人设 + 性格 + 场景 + 世界书命中词条 + 示例对话（+ 娱乐区语气指令）
                 # 世界书扫描范围 = 本轮消息 + 最近几轮对话（接住"我们刚才聊的那个XX"类指代）
                 _scan_text = compose_lorebook_scan_text(request.query, history)
-                # 一对一走分条装配：示例对话成为真正的 user/assistant 消息（酒馆式）。
+                # 一对一走分条装配，运行时将配对示例渲染为独立的语气参考。
                 # character_role_prompt 仍一并传入——兜底路径与检索纪律等逻辑引用它，
                 # 且 persona_messages 缺失时（解析失败等）自动退回单条 system。
                 _role_prompt = build_character_prompt(

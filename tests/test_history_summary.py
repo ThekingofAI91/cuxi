@@ -124,7 +124,7 @@ def test_overflow_summary_and_recent_turns_are_injected_together(session_store, 
     assert "【早期对话摘要】" in messages[1][1]
     assert "最早讨论的问题1" in messages[1][1]
     assert messages[2][0] == "system"
-    assert messages[3:-1] == [
+    assert messages[3:-2] == [
         message
         for question, answer in history
         for message in (("user", question), ("assistant", answer))
@@ -151,6 +151,6 @@ def test_budget_keeps_latest_whole_history_turn(monkeypatch):
     assert messages[2:] == [
         ("user", "后来问题"),
         ("assistant", "后来回答"),
-        ("system", "用人物的口吻"),
+        ("system", f"用人物的口吻\n{runtime._CONVERSATION_FOCUS}"),
         ("user", "接着说"),
     ]
