@@ -145,15 +145,17 @@ async def lifespan(app: FastAPI):
 
     async def _session_cleanup():
         while True:
-            await asyncio.sleep(6 * 3600)
             try:
                 removed = _get_session_store().delete_expired(settings.session_ttl_days)
+                from framework.roundtable import purge_expired_roundtables
+                await purge_expired_roundtables(settings.session_ttl_days)
                 for sid in removed:
                     _session_store.pop(sid, None)
                 if removed:
                     print(f"[Session]  已清理 {len(removed)} 个过期会话")
             except Exception as e:
                 print(f"[Session]  清理任务异常: {e}")
+            await asyncio.sleep(3600)
 
     cleanup_task = asyncio.create_task(_session_cleanup())
 

@@ -1698,6 +1698,16 @@ async def drop_roundtable_checkpoint(session_id: str, *, strict: bool = False) -
         print(f"[Roundtable] 删除 checkpoint 失败 {session_id}: {e}")
 
 
+async def purge_expired_roundtables(ttl_days: int) -> int:
+    from src.core.session_store import get_store
+
+    expired = await _sessions.expired_sessions(_ckpt_path(), time.time() - ttl_days * 86400)
+    for session_id in expired:
+        await drop_roundtable_checkpoint(session_id, strict=True)
+        get_store().delete_roundtable(session_id)
+    return len(expired)
+
+
 async def roundtable_pending_choice(session_id: str) -> dict | None:
     """查一场会议当前是否挂在"等点将"。返回挂起载荷（含候选人），否则 None。
 

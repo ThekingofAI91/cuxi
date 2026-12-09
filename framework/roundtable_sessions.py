@@ -14,6 +14,7 @@ import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 
 
@@ -324,3 +325,36 @@ async def stop_and_delete(path: str, session_id: str):
             conn.commit()
 
     await asyncio.to_thread(delete)
+
+
+async def expired_sessions(path: str, cutoff: float) -> list[str]:
+    def read():
+        if not Path(path).exists():
+            return []
+        with _connection(path) as conn:
+            expired = [row["session_id"] for row in conn.execute(
+                "SELECT session_id FROM roundtable_runs WHERE updated_at < ? AND lease_until < ?",
+                (cutoff, time.time()),
+            )]
+            if not conn.execute("SELECT 1 FROM sqlite_master WHERE name='checkpoints'").fetchone():
+                return expired
+            from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
+            serializer = JsonPlusSerializer()
+            rows = conn.execute("""
+                SELECT checkpoints.thread_id, type, checkpoint FROM checkpoints
+                JOIN (
+                    SELECT thread_id, MAX(checkpoint_id) AS latest FROM checkpoints
+                    WHERE checkpoint_ns='' AND thread_id NOT IN (SELECT session_id FROM roundtable_runs)
+                    GROUP BY thread_id
+                ) legacy ON checkpoints.thread_id=legacy.thread_id AND checkpoints.checkpoint_id=legacy.latest
+                WHERE checkpoints.checkpoint_ns=''
+            """)
+            for row in rows:
+                try:
+                    saved = serializer.loads_typed((row["type"], row["checkpoint"]))
+                    if datetime.fromisoformat(saved["ts"]).timestamp() < cutoff:
+                        expired.append(row["thread_id"])
+                except (KeyError, TypeError, ValueError):
+                    continue
+            return expired
+    return await asyncio.to_thread(read)

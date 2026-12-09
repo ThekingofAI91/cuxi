@@ -97,3 +97,36 @@ async def test_meter_records_real_stream_usage_and_rejects_exhausted_budget(tmp_
             async for _ in llm.astream([("user", "第二次")]):
                 pass
         assert len(seen) == 1
+
+
+@pytest.mark.asyncio
+async def test_retention_removes_legacy_checkpoint_and_expired_run(tmp_path, monkeypatch):
+    import time
+    from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
+    from framework import roundtable, roundtable_sessions
+    from src.core import session_store
+
+    checkpoint = str(tmp_path / "checkpoint.db")
+    archive = session_store.SessionStore(str(tmp_path / "sessions.db"))
+    monkeypatch.setattr(settings, "roundtable_checkpoint_db_path", checkpoint)
+    monkeypatch.setattr(session_store, "get_store", lambda: archive)
+    await roundtable_sessions.adopt_checkpoint(checkpoint, "expired-run", run_id="run", status="waiting",
+                                               decision_id="choice", payload={})
+    archive.save_roundtable("expired-run", "过期记录", [], 1, [])
+    serializer = JsonPlusSerializer()
+    kind, payload = serializer.dumps_typed({"ts": "2000-01-01T00:00:00+00:00"})
+    async with roundtable.AsyncSqliteSaver.from_conn_string(checkpoint) as saver:
+        await saver.setup()
+        await saver.conn.execute(
+            "INSERT INTO checkpoints (thread_id, checkpoint_ns, checkpoint_id, type, checkpoint) VALUES (?,?,?,?,?)",
+            ("legacy", "", "old-id", kind, payload),
+        )
+        await saver.conn.execute(
+            "UPDATE roundtable_runs SET updated_at=? WHERE session_id='expired-run'", (time.time() - 8 * 86400,),
+        )
+        await saver.conn.commit()
+    assert await roundtable.purge_expired_roundtables(7) == 2
+    assert archive.get_roundtable("expired-run") is None
+    async with roundtable.AsyncSqliteSaver.from_conn_string(checkpoint) as saver:
+        async with saver.conn.execute("SELECT COUNT(*) FROM checkpoints") as cursor:
+            assert (await cursor.fetchone())[0] == 0
