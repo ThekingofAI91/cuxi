@@ -38,6 +38,8 @@ docs/images/*
 !docs/images/chat-rigorous.png
 !docs/images/chat-casual.png
 !docs/images/roundtable.png
+# 例外 3：开发者 Wiki（代码知识库，面向开发者，不含个人信息）
+!docs/wiki/
 scripts/warmup/
 
 # ============================================================
