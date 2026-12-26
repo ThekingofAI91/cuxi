@@ -28,13 +28,16 @@ jobs:
         env:
           WARMUP_ENABLED: 'false'
       - run: node --test tests/*.test.cjs
-      - run: |
-          docker build -t chuxi:${GITHUB_SHA} .
-          docker run --rm -d --name chuxi-smoke -p 127.0.0.1:8000:8000 -e PRODUCTION_MODE=true -e WARMUP_ENABLED=false chuxi:${GITHUB_SHA}
-          curl -fsS --retry 20 --retry-connrefused http://127.0.0.1:8000/health
-          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8000/ready)" = 503
-          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8000/admin/stats)" = 403
-          curl -fsS http://127.0.0.1:8000/persona/characters
+      - run: docker build -t chuxi:${GITHUB_SHA} .
+      - name: Smoke test container
+        run: |
+          set -e
+          docker run -d --name chuxi-smoke -p 127.0.0.1:8000:8000 -e PRODUCTION_MODE=true -e WARMUP_ENABLED=false chuxi:${GITHUB_SHA}
+          trap 'code=$?; if [ $code -ne 0 ]; then docker ps -a; docker logs chuxi-smoke || true; fi; docker rm -f chuxi-smoke || true; exit $code' EXIT
+          curl -fsS --retry 40 --retry-all-errors --retry-delay 3 --retry-max-time 180 --max-time 15 http://127.0.0.1:8000/health
+          test "$(curl -s --max-time 10 -o /dev/null -w '%{http_code}' http://127.0.0.1:8000/ready)" = 503
+          test "$(curl -s --max-time 10 -o /dev/null -w '%{http_code}' http://127.0.0.1:8000/admin/stats)" = 403
+          curl -fsS --max-time 15 http://127.0.0.1:8000/persona/characters
       - name: Verify deployed HTTPS and resume
         if: github.event_name == 'workflow_dispatch' && inputs.preflight_url != ''
         env:
