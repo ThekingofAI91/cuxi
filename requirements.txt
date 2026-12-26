@@ -352,6 +352,8 @@ pydantic-settings==2.14.2
     #   multi-agent-rag
 pygments==2.20.0
     # via rich
+pymupdf==1.28.0
+    # via multi-agent-rag
 pypdf==6.14.2
     # via multi-agent-rag
 pypika==0.51.1
